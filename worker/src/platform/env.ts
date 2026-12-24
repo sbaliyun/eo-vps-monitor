@@ -13,6 +13,10 @@ export interface AppEnv {
   JWT_SECRET?: string;
   /** 在 EdgeOne Pages 项目中配置的具体 KV binding，不是命名空间字符串。 */
   MONITOR_KV?: EdgeOneKvBinding;
+  /** 构建时选择部署入口，运行期由入口标记实际后端。 */
+  MONITOR_BACKEND?: 'kv' | 'supabase';
+  SUPABASE_URL?: string;
+  SUPABASE_SECRET_KEY?: string;
   /** EO 必须设置独立的管理员初始化/恢复密钥，至少 32 字节。 */
   ADMIN_RECOVERY_KEY?: string;
   /** 外部定时任务触发密钥；未设置时由 JWT_SECRET 派生。 */
@@ -46,6 +50,9 @@ function looksLikeExecutionContext(value: unknown): boolean {
 export const KNOWN_ENV_KEYS = [
   'JWT_SECRET',
   'MONITOR_KV',
+  'MONITOR_BACKEND',
+  'SUPABASE_URL',
+  'SUPABASE_SECRET_KEY',
   'ADMIN_RECOVERY_KEY',
   'CRON_SECRET',
   'KV_OPS_PER_REQUEST',

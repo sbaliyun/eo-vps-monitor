@@ -1,7 +1,8 @@
 /**
  * 实时状态：替代原 Durable Object 的在线状态与观看者跟踪。
  *
- * 每个节点的最新状态存两份：
+ * Supabase 使用独立节点行，批量读取，写入时由数据库拒绝倒序心跳。
+ * 原生 KV 下每个节点的最新状态存两份：
  * - `lv_<uuid>`：仅该节点的上报写入，减少不同节点之间的覆盖；
  * - `live_<n>` 分片：所有节点读-改-写的汇总，一次读取就能拿到全部节点，作为兜底。
  *
@@ -14,9 +15,10 @@
 
 import type { AppServices } from '../platform/context';
 import { readEnvInt, readEnvString } from '../platform/env';
+import { isSupabaseBinding } from '../platform/supabase';
 import { toPublicReport } from '../utils/public-report';
 import type { CoreDoc, LiveEntry, LiveShardDoc, ViewersDoc } from './types';
-import { metaVersionOf, sortedClients } from './core';
+import { metaVersionOf, readCore, sortedClients } from './core';
 
 export const VIEWERS_KEY = 'viewers';
 export const LIVE_READ_CACHE_MS = 2_000;
@@ -87,6 +89,27 @@ export async function readLiveState(
   maxAgeMs = LIVE_READ_CACHE_MS,
   completeSnapshot = false,
 ): Promise<LiveReadResult> {
+  if (isSupabaseBinding(app.env.MONITOR_KV)) {
+    // Region/SSL selection and admin calls also need individual rows. The
+    // driver coalesces concurrent gets into batches of up to 128 keys.
+    const { clients } = core ?? await readCore(app);
+    const entries = new Map<string, LiveEntry>();
+    const verified = new Set<string>();
+    const now = app.now();
+    const missing = clients.filter(({ uuid }) => {
+      const cached = app.kv.cached(nodeLiveKey(uuid));
+      return !cached || maxAgeMs <= 0 || now - cached.at > maxAgeMs;
+    });
+    // Keep the existing operation budget for the rest of the request. A
+    // batched read must not starve policy-triggered maintenance or alerts.
+    app.kv.reserveCriticalReadCapacity(missing.length, app.kv.remaining());
+    const values = await Promise.all(clients.map(({ uuid }) => app.kv.get(nodeLiveKey(uuid), { maxAgeMs })));
+    clients.forEach(({ uuid }, i) => {
+      keepNewer(entries, uuid, parseEntry(values[i]));
+      verified.add(uuid);
+    });
+    return { entries, verified };
+  }
   const edgeOne = app.env.EDGEONE === true || readEnvString(app.env, 'EDGEONE') === 'true';
   const complete = edgeOne && completeSnapshot && core !== null;
   const count = liveShardCount(app);
@@ -157,6 +180,11 @@ export async function writeLiveEntry(
   build: (previous: LiveEntry | undefined) => LiveEntry,
 ): Promise<LiveEntry> {
   const ownKey = nodeLiveKey(uuid);
+  if (isSupabaseBinding(app.env.MONITOR_KV)) {
+    const next = build(parseEntry(await app.kv.get(ownKey)));
+    await app.kv.put(ownKey, JSON.stringify(next));
+    return next;
+  }
   const cachedOwn = parseEntry(app.kv.cached(ownKey)?.value);
   const edgeOne = app.env.EDGEONE === true || readEnvString(app.env, 'EDGEONE') === 'true';
   const own = edgeOne ? parseEntry(await app.kv.get(ownKey)) : undefined;
@@ -182,9 +210,11 @@ export async function pruneLiveEntries(
   validUuids: Set<string> | null = null,
 ): Promise<number> {
   let removed = 0;
-  const count = liveShardCount(app);
+  const supabase = isSupabaseBinding(app.env.MONITOR_KV);
+  const count = supabase ? 0 : liveShardCount(app);
   const remove = new Set(removeUuids);
   const orphans = new Set<string>(removeUuids);
+  if (supabase) app.kv.reserveCriticalReadCapacity(orphans.size, app.kv.remaining());
   for (let index = 0; index < count; index += 1) {
     if (!app.kv.canSpend(2)) break;
     const key = liveShardKey(index);
@@ -203,6 +233,7 @@ export async function pruneLiveEntries(
   for (const uuid of orphans) {
     if (!app.kv.canSpend(1)) break;
     await app.kv.delete(nodeLiveKey(uuid));
+    if (supabase) removed++;
   }
   return removed;
 }

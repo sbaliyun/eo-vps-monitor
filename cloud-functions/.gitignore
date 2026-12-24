@@ -1,0 +1,4 @@
+# Keep this directory discoverable before EdgeOne runs npm run build.
+/api/\[\[path\]\].js
+/agent/\[\[path\]\].js
+/ping.js

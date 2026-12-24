@@ -1,8 +1,24 @@
 # EO VPS Monitor
 
-运行在 **腾讯云 EdgeOne Pages + 原生 KV** 上的 VPS 监控面板，不需要 Supabase 或 SQL 数据库。
+运行在 **腾讯云 EdgeOne Pages** 上的 VPS 监控面板。可选择 Cloud Functions + Supabase PostgreSQL，或继续使用 Edge Functions + 原生 KV。
 
 此版本以 [sbaliyun/esa-vps-monitor](https://github.com/sbaliyun/esa-vps-monitor) 的 HTTP/KV 实现为基础，移植 [sbaliyun/cf-vps-monitor](https://github.com/sbaliyun/cf-vps-monitor) 的监控业务。ESA 参考仓库可能需要授权访问。保留节点管理、公开状态页、历史曲线、Ping、网站监控、Telegram/Webhook 通知、主题和加密配置备份。当前代码不是 Cloudflare 最新分支的逐项等价移植。
+
+## 使用 Supabase
+
+1. 在 Supabase 启用 Data API，按文件名顺序执行 [数据库迁移](supabase/migrations) 下的四个 SQL 文件。表位于私有的 `eo_monitor` schema。应用通过 HTTPS 调用仅授予 `service_role` 的 RPC，保持表的行级安全开启。
+2. 迁移已有站点时，先按 [旧 KV 导入说明](supabase/IMPORT.txt) 在本地校验并导入 `eo_636f7265` 的原始 JSON。只允许写入空库，运行新站点或初始化管理员之前完成这一步。全新安装可以跳过。不要把生产密钥、导出的 JSON 或构建目录提交到 Git。
+3. 在 EdgeOne Pages 生产环境设置构建变量 `MONITOR_BACKEND=supabase`，并为 Cloud Functions 配置 `SUPABASE_URL`（项目的 HTTPS 根地址）和 `SUPABASE_SECRET_KEY`（服务端 Secret key）。保留原有的 `JWT_SECRET`、`ADMIN_RECOVERY_KEY`、`CRON_SECRET`。不要使用 `VITE_` 前缀、公开密钥或数据库管理密码。
+4. 重新构建部署，确认构建日志显示 `backend=supabase runtime=cloud-functions`。访问 `/db-init` 核对 Supabase 连接，再检查 `/api/setup/status` 的 `X-Monitor-Backend` 响应头。已导入的站点沿用原账号和 Agent。
+5. Supabase 模式使用 Cloud Functions 处理 `/api/*`、`/agent/*` 和 `/ping`。请分别关注 Cloud Functions 调用次数、执行时长以及 Supabase 数据库空间和出站流量。新老后端间不自动同步，保留原 KV 以备回退。回退时将 `MONITOR_BACKEND` 改成 `kv` 后重新构建。
+
+构建默认使用 KV，同时提供两个 Supabase 变量也可自动选择 Supabase。显式选择的后端优先。Cloud 模式缺失连接配置时返回 503。两种模式沿用相同的 HTTP Agent 协议。
+
+### 上报与空间回收
+
+实时状态按节点独立写入，每次批量读取最多 128 个键。历史数据按采样点增量写入，图表只取请求范围内的指标。负载与 Ping 的精细记录保留 4 小时，10 分钟聚合数据和 GPU 记录默认保留 72 小时，可通过后台的历史与 Ping 保留时间调整。
+
+每次写入节点心跳时，数据库触发器检查上次清理时间。距离上次完成满一小时后，由首个拿到行锁的上报分批删除全部节点（含离线节点）的过期历史。积压过多或清理失败会在下次上报继续尝试。没有上报时不运行，查询会即时过滤过期数据。无需额外定时器。管理员可在 SQL Editor 查询 `select * from eo_monitor.retention;`。删除后 PostgreSQL 会逐步复用空间，控制台显示的已分配空间可能不会立即下降。
 
 ## 快速部署
 
@@ -15,7 +31,7 @@ npm ci
 npm run build
 ```
 
-完整部署目录是 **`edgeone-dist/`**，包括前端、`edge-functions/`、`edgeone.json` 和 Agent 源码归档。只上传 `frontend/dist/` 会缺少 API。
+完整部署目录是 **`edgeone-dist/`**，包括前端、选定的 `edge-functions/` 或 `cloud-functions/`、`edgeone.json` 和 Agent 源码归档。只上传 `frontend/dist/` 会缺少 API。
 
 ### 2. 创建 EdgeOne Pages 项目
 
@@ -31,13 +47,13 @@ npx edgeone pages deploy ./edgeone-dist -n 你的项目名称 -e production
 
 CLI 输出是部署证据，本地构建成功不代表已经上线。有关产物中的函数目录和 CLI 参数，参见 [EO 官方部署文档](https://edgeone.cloud.tencent.com/pages/document/162936923278893056)。
 
-### 3. 绑定 KV 并设置密钥
+### 3. 配置存储并设置密钥
 
-在 **该 Pages 项目** 的 KV 存储中创建命名空间，绑定变量名必须是 **`MONITOR_KV`**。这是具体 KV binding，不是填写命名空间名称的字符串。
+仅使用原生 KV 时，在 **该 Pages 项目** 的 KV 存储中创建命名空间，绑定变量名必须是 **`MONITOR_KV`**。这是具体 KV binding，不是填写命名空间名称的字符串。
 
 | 配置 | 必填 | 用途 |
 | --- | --- | --- |
-| `MONITOR_KV` | 是 | Pages 原生 KV binding |
+| `MONITOR_KV` | 仅 KV | Pages 原生 KV binding |
 | `JWT_SECRET` | 是 | 至少 32 字节的随机会话签名密钥 |
 | `ADMIN_RECOVERY_KEY` | 是 | 至少 32 字节的独立随机管理员初始化/恢复密钥，与 JWT 密钥使用不同值 |
 | `CRON_SECRET` | 建议 | 外部定时任务的密钥；未设置时由 JWT 密钥派生 |
@@ -57,7 +73,7 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 
 ### 4. 初始化管理员
 
-1. 打开 `https://你的域名/db-init`，检查 KV 与两项密钥。
+1. 打开 `https://你的域名/db-init`，检查存储与两项密钥。
 2. 打开 `/login`，首次使用会显示 **“创建管理员”** 表单。填写 `ADMIN_RECOVERY_KEY`、用户名和新密码；已有账号的重置入口是“忘记密码”。
 3. 返回登录页，用创建的账号密码登录。普通首次登录不会自动创建管理员。
 4. 后台添加节点，复制安装命令，在 VPS 上执行。
@@ -91,15 +107,15 @@ curl --fail -X POST 'https://你的域名/api/cron' \
 
 | Cloudflare 原方案 | 本 EO 版本 |
 | --- | --- |
-| Supabase/Postgres | 原生 KV 文档，包含配置、每节点历史、实时状态、告警、网站状态和审计 |
+| Supabase/Postgres | 可选 Supabase 私有表与受限 RPC，或原生 KV 文档 |
 | Durable Objects / WebSocket | HTTP Agent 上报 + 前端轮询 |
 | Cron Triggers | 请求触发维护 + 外部定时器 |
-| SQL 事务 / 原子更新 | KV 读改写，无事务、CAS 或原子锁 |
+| SQL 事务 / 原子更新 | Supabase 历史写入校验版本并在事务内完成，配置文档仍需避免并发编辑。KV 模式采用读改写 |
 | SMTP | Telegram/Webhook；SMTP 和边缘 TCP 检测不可用，TCP 可由 Agent 检测 |
 
 **数据一致性**：EO KV 是最终一致存储，[官方文档](https://pages.edgeone.ai/document/kv-storage) 提醒跨节点同步可能需要约 60 秒。登录后的新节点、Token 轮换、改密码、删除或隐藏节点可能暂时未在其他节点生效。同一节点的上报跨边缘副本读取旧文档后写回，可能覆盖较新的采样并永久丢失部分历史；并发后台保存也可能互相覆盖。建议单管理员顺序保存、每节点只运行一个 Agent。此版适合接受这些限制的个人监控面板，不提供数据库级一致性。
 
-**在线状态**：完整实时快照逐个读取节点自己的状态，最多 8 个读取并发；共享汇总只作为兜底，不能因基础预算不足漏掉其他在线节点。基础信息上报先核对节点自己的最新心跳，避免旧汇总覆盖已有状态。EO 在线有效期同时覆盖空闲上传周期、最长 60 秒的 KV 缓存及 30 秒调度余量；默认空闲上传 120 秒时，至少在最后收到上报后的 210 秒内保持在线。真正停止上报后超过有效期仍会离线，历史记录不延长在线状态。
+**原生 KV 在线状态**：完整实时快照逐个读取节点自己的状态，最多 8 个读取并发；共享汇总只作为兜底，不能因基础预算不足漏掉其他在线节点。基础信息上报先核对节点自己的最新心跳，避免旧汇总覆盖已有状态。EO 在线有效期同时覆盖空闲上传周期、最长 60 秒的 KV 缓存及 30 秒调度余量；默认空闲上传 120 秒时，至少在最后收到上报后的 210 秒内保持在线。真正停止上报后超过有效期仍会离线，历史记录不延长在线状态。
 
 **维护与通知**：KV 租约只能尽力减少重复维护，不能保证互斥、恰好一次发送或准点告警。高并发、KV 延迟、外部通知失败或应用预算耗尽可能导致重复、推迟或漏发。登录限流也主要是进程内尽力保护。
 

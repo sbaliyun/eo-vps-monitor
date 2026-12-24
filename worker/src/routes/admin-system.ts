@@ -127,18 +127,19 @@ systemAdminRoutes.get('/update-check', async (c) => {
 systemAdminRoutes.get('/health', async (c) => {
   const app = services(c);
   const jwtOk = new TextEncoder().encode(readEnvString(c.env, 'JWT_SECRET')).byteLength >= 32;
+  const supabase = c.env.MONITOR_BACKEND === 'supabase';
   let kvOk = false;
   let kvDetail = '';
   try {
     await app.kv.get('core', { maxAgeMs: 0 });
     kvOk = true;
-    kvDetail = isEdgeOneKvAvailable(c.env.MONITOR_KV) ? 'EdgeOne Pages KV 可读' : '本地内存 KV';
+    kvDetail = supabase ? 'Supabase PostgreSQL 可读' : isEdgeOneKvAvailable(c.env.MONITOR_KV) ? 'EdgeOne Pages KV 可读' : '本地内存 KV';
   } catch (error) {
     kvDetail = errorDetail(error);
   }
   const checkedAt = new Date(app.now()).toISOString();
   const events = [
-    { component: 'edge_kv', status: kvOk ? 'ok' : 'error', updated_at: checkedAt, detail: kvDetail },
+    { component: supabase ? 'supabase' : 'edge_kv', status: kvOk ? 'ok' : 'error', updated_at: checkedAt, detail: kvDetail },
     { component: 'jwt_secret', status: jwtOk ? 'ok' : 'error', updated_at: checkedAt, detail: jwtOk ? 'JWT_SECRET 已配置' : 'JWT_SECRET 缺失或不足 32 字节' },
     ...readLocalHealthEvents(),
   ];

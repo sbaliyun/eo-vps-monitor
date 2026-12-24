@@ -183,7 +183,7 @@ export function ApiUnavailableNotice({ error }: { error: string }) {
         <Box>
           <Text size="3" weight="bold" as="p">无法连接 EdgeOne 函数接口</Text>
           <Text size="2" color="gray" as="p">
-            请检查 EdgeOne Pages 函数是否已部署、JWT_SECRET 是否已配置、MONITOR_KV 是否已绑定（可访问 /db-init 自检），以及本地开发时 Vite 是否正确代理到本地函数。
+            请检查 EdgeOne Pages 函数用量及部署状态，访问 <a href="/db-init">部署自检</a> 核对 JWT_SECRET 和存储连接（Supabase 或 MONITOR_KV）。本地开发时请检查 Vite 代理。
           </Text>
           {showDetail && (
             <Text size="1" color="gray" as="p" style={{ marginTop: 6, fontFamily: 'var(--font-mono, monospace)' }}>

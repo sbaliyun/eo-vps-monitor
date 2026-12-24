@@ -12,6 +12,7 @@ type SetupCheck = {
 type SetupStatus = {
   ok: boolean;
   platform?: string;
+  error?: string;
   checks?: SetupCheck[];
 };
 
@@ -19,11 +20,13 @@ const CHECK_LABELS: Record<string, string> = {
   jwt_secret: '会话密钥 JWT_SECRET',
   admin_recovery_key: '管理员恢复密钥 ADMIN_RECOVERY_KEY',
   edge_kv: 'EdgeOne KV 存储',
+  supabase: 'Supabase PostgreSQL',
+  api: '函数接口',
   admin: '管理员账号',
 };
 
 /**
- * 部署自检页：检查 EdgeOne KV 绑定与认证密钥，并提示首次创建管理员。
+ * 部署自检页：检查存储与认证密钥，并提示首次创建管理员。
  */
 export default function DbInit() {
   const [status, setStatus] = React.useState<SetupStatus | null>(null);
@@ -34,7 +37,7 @@ export default function DbInit() {
     fetch('/api/setup/status', { cache: 'no-store' })
       .then((response) => response.json())
       .then((body: SetupStatus) => setStatus(body))
-      .catch(() => setStatus({ ok: false, checks: [{ key: 'edge_kv', status: 'error', detail: '无法访问函数接口，请确认 EdgeOne Pages 项目已部署且 /api 路由正确' }] }))
+      .catch(() => setStatus({ ok: false, checks: [{ key: 'api', status: 'error', detail: '无法访问函数接口，请确认 EdgeOne Pages 的函数用量、部署状态和 /api 路由' }] }))
       .finally(() => setLoading(false));
   }, []);
 
@@ -49,7 +52,7 @@ export default function DbInit() {
           </Box>
           <Heading size="6">部署自检</Heading>
           <Text size="2" color="gray" align="center">
-            EdgeOne 版本使用 KV 存储，无需初始化数据库。检查通过后，在登录页使用恢复密钥创建管理员。
+            检查存储连接与认证配置。迁移旧站时，请先导入原配置。全新站点可在登录页使用恢复密钥创建管理员。
           </Text>
         </Flex>
 
@@ -64,6 +67,7 @@ export default function DbInit() {
             <Badge color={status.ok ? 'green' : 'red'} variant="soft" style={{ width: 'fit-content' }}>
               {status.ok ? '配置可用' : '配置未就绪'}
             </Badge>
+            {status.error && <Text size="2" color="red">{status.error}</Text>}
             {(status.checks || []).map((check) => (
               <Box key={check.key} className={`db-init-result ${check.status === 'ok' ? 'is-success' : check.status === 'warning' ? '' : 'is-error'}`}>
                 <Flex align="center" gap="2" mb="1">
@@ -76,7 +80,7 @@ export default function DbInit() {
             {!status.ok && (
               <Text size="1" color="gray">
                 在 EdgeOne Pages 项目中配置 JWT_SECRET（至少 32 字节）和独立的 ADMIN_RECOVERY_KEY，
-                创建 KV 命名空间并以 MONITOR_KV 名称绑定到项目，保存后重新部署。
+                使用 Supabase 时检查服务端变量和数据库迁移，使用原生 KV 时检查 MONITOR_KV 绑定。保存后重新部署。
               </Text>
             )}
           </Flex>

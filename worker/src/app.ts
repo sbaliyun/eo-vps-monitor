@@ -113,6 +113,7 @@ export function createApp(): Hono<HonoEnv> {
   app.get('/api/setup/status', async (c) => {
     const app = services(c);
     const jwtOk = new TextEncoder().encode(readEnvString(c.env, 'JWT_SECRET')).byteLength >= 32;
+    const supabase = c.env.MONITOR_BACKEND === 'supabase';
     let kvOk = false;
     let adminPresent: boolean | null = null;
     let kvError = '';
@@ -153,7 +154,9 @@ export function createApp(): Hono<HonoEnv> {
       } } : {}),
       checks: [
         { key: 'jwt_secret', status: jwtOk ? 'ok' : 'error', detail: jwtOk ? 'JWT_SECRET 已配置' : '缺少 JWT_SECRET 或不足 32 字节' },
-        { key: 'edge_kv', status: kvOk ? 'ok' : 'error', detail: kvOk ? (isEdgeOneKvAvailable(c.env.MONITOR_KV) ? 'EdgeOne KV 绑定 MONITOR_KV 可读' : '本地内存 KV') : kvError },
+        { key: supabase ? 'supabase' : 'edge_kv', status: kvOk ? 'ok' : 'error',
+          detail: !kvOk ? kvError : supabase ? 'Supabase PostgreSQL 可读' :
+            isEdgeOneKvAvailable(c.env.MONITOR_KV) ? 'EdgeOne KV 绑定 MONITOR_KV 可读' : '本地内存 KV' },
         ...(c.env.EDGEONE ? [{ key: 'admin_recovery_key', status: recoveryOk ? 'ok' : 'error', detail: recoveryOk ? 'ADMIN_RECOVERY_KEY 已配置' : '请设置至少 32 字节的独立 ADMIN_RECOVERY_KEY' }] : []),
         ...(c.env.EDGEONE ? [{ key: 'session_crypto', status: sessionCrypto.ok ? 'ok' : 'error', detail: sessionCrypto.ok ? '会话签名和验证可用' : '会话加密功能不可用，请查看接口诊断' },
           { key: 'password_crypto', status: passwordCrypto.ok ? 'ok' : 'error', detail: passwordCrypto.ok ? '密码计算符合 PBKDF2 标准向量，随机盐验证可用' : '密码计算自检失败，请查看接口诊断' }] : []),

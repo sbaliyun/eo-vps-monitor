@@ -11,7 +11,7 @@ const CLIENT_IP_HEADERS = [
   'true-client-ip', 'x-real-ip', 'x-forwarded-for',
 ];
 
-function jsonResponse(value: unknown, status: number): Response {
+export function jsonResponse(value: unknown, status: number): Response {
   return new Response(JSON.stringify(value), {
     status,
     headers: {
@@ -29,11 +29,12 @@ export interface EdgeOneContext {
 }
 
 // Client-supplied proxy headers must not select the login/rate-limit bucket.
-export function trustedEdgeOneRequest(request: Request): Request {
+export function trustedEdgeOneRequest(request: Request, platformIp?: string): Request {
   const headers = new Headers(request.headers);
   for (const name of CLIENT_IP_HEADERS) headers.delete(name);
   const eo = (request as Request & { eo?: { clientIp?: string } }).eo;
-  const clientIp = typeof eo?.clientIp === 'string' ? eo.clientIp.trim().slice(0, 128) : 'unknown';
+  const source = platformIp ?? eo?.clientIp;
+  const clientIp = typeof source === 'string' ? source.trim().slice(0, 128) : 'unknown';
   headers.set('eo-connecting-ip', clientIp || 'unknown');
   return new Request(request, { headers });
 }
@@ -44,12 +45,18 @@ export async function onRequest(context: EdgeOneContext): Promise<Response> {
   const env: AppEnv = {
     ...supplied,
     EDGEONE: true,
+    MONITOR_BACKEND: 'kv',
     MONITOR_KV: supplied.MONITOR_KV || getGlobalEdgeOneKvBinding(),
   };
   const request = trustedEdgeOneRequest(context.request);
   if (!isEdgeOneKvAvailable(env.MONITOR_KV)) {
     return jsonResponse({ ok: false, platform: 'tencent-edgeone', error: '请在 EdgeOne Pages 项目中绑定 MONITOR_KV，并重新部署。' }, 503);
   }
+  return handleMonitorRequest(request, env);
+}
+
+// Both runtimes supply a request with a verified IP and a per-invocation env.
+export async function handleMonitorRequest(request: Request, env: AppEnv): Promise<Response> {
   const declaredLength = Number(request.headers.get('Content-Length') || '0');
   if (declaredLength > MAX_REQUEST_BYTES) {
     return jsonResponse({ error: 'EdgeOne 请求内容不能超过 1 MiB' }, 413);
@@ -73,6 +80,7 @@ export async function onRequest(context: EdgeOneContext): Promise<Response> {
   const headers = new Headers(response.headers);
   if (new URL(request.url).pathname.startsWith('/api/')) headers.set('Cache-Control', 'no-store');
   headers.set('X-Monitor-Platform', 'tencent-edgeone');
+  headers.set('X-Monitor-Backend', env.MONITOR_BACKEND || 'kv');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 

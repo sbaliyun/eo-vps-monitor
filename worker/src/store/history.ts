@@ -1,5 +1,5 @@
 /**
- * 节点历史：每个节点独立写入 `node_<uuid>` 文档，减少不同节点之间的覆盖。
+ * 节点历史：KV 每个节点独立写入 `node_<uuid>` 文档，Supabase 按时间点增量写入。
  * KV 没有 CAS；同一节点的请求跨边缘副本读-改-写时仍可能覆盖较新采样，永久丢失部分历史。
  *
  * - fine：按「记录持久化间隔」采样，保留最近 4 小时；
@@ -9,6 +9,8 @@
  */
 
 import type { AppServices } from '../platform/context';
+import { isSupabaseBinding } from '../platform/supabase';
+import { mutateSupabaseHistory, readSupabaseHistory, type HistoryMutation, type HistoryQuery, type HistoryWrite } from './supabase-history';
 import type { GPUInfo, GPUHistoryRecord, LoadMetricWindowStats, LoadNotificationMetric, MonitorRecord, PingHistoryRecord } from '../db/types';
 import type { CoarseAccumulator, GpuSeries, NodeDoc, PingSeries, Series } from './types';
 
@@ -74,16 +76,23 @@ export function normalizeNodeDoc(uuid: string, doc: NodeDoc | null): NodeDoc {
   };
 }
 
-export async function readNodeDoc(app: AppServices, uuid: string, maxAgeMs = 5_000): Promise<NodeDoc> {
-  return normalizeNodeDoc(uuid, await app.kv.getJson<NodeDoc>(nodeKey(uuid), { maxAgeMs }));
+export async function readNodeDoc(app: AppServices, uuid: string, query: HistoryQuery = { mode: 'all' }): Promise<NodeDoc> {
+  if (isSupabaseBinding(app.env.MONITOR_KV)) {
+    return readSupabaseHistory(app.env.MONITOR_KV, uuid, app.now(), query);
+  }
+  return normalizeNodeDoc(uuid, await app.kv.getJson<NodeDoc>(nodeKey(uuid), { maxAgeMs: 5_000 }));
 }
 
-export async function readNodeDocFresh(app: AppServices, uuid: string): Promise<NodeDoc> {
-  return normalizeNodeDoc(uuid, await app.kv.getFreshJson<NodeDoc>(nodeKey(uuid)));
-}
-
-export async function writeNodeDoc(app: AppServices, doc: NodeDoc): Promise<void> {
-  await app.kv.putJson(nodeKey(doc.uuid), doc);
+export async function mutateNodeDoc<T>(
+  app: AppServices, uuid: string, options: HistoryWrite, mutate: HistoryMutation<T>,
+): Promise<T> {
+  if (isSupabaseBinding(app.env.MONITOR_KV)) {
+    return mutateSupabaseHistory(app.env.MONITOR_KV, uuid, options, mutate);
+  }
+  const doc = normalizeNodeDoc(uuid, await app.kv.getFreshJson<NodeDoc>(nodeKey(uuid)));
+  const result = await mutate(doc, {});
+  await app.kv.putJson(nodeKey(uuid), doc);
+  return result;
 }
 
 function roundValue(field: RecordField, value: number | null): number | null {
@@ -156,7 +165,8 @@ export function appendRecords(doc: NodeDoc, samples: Array<{ timeMs: number; rec
   const sorted = [...samples].sort((a, b) => a.timeMs - b.timeMs);
   for (const sample of sorted) {
     const timeSec = Math.floor(sample.timeMs / 1000);
-    const lastFine = doc.fine.t.length ? doc.fine.t[doc.fine.t.length - 1] : 0;
+    // Supabase keeps the last accepted timestamp without its sample values.
+    const lastFine = doc.fine.t.at(-1) ?? Math.floor(doc.last_time / 1000);
     if (lastFine && timeSec - lastFine < minGap) continue;
     const values = recordValues(sample.record);
     pushSeries(doc.fine, timeSec, values);
@@ -252,12 +262,13 @@ export function loadMetricWindowStats(
   endMs: number,
   metric: LoadNotificationMetric,
   threshold: number,
+  previous?: LoadMetricWindowStats,
 ): LoadMetricWindowStats {
   const startSec = startMs / 1000;
   const endSec = endMs / 1000;
-  let samples = 0;
-  let exceeded = 0;
-  let sum = 0;
+  let samples = previous?.samples ?? 0;
+  let exceeded = previous?.exceeded ?? 0;
+  let sum = samples * (previous?.avg_value ?? 0);
   doc.fine.t.forEach((t, index) => {
     if (t < startSec || t > endSec) return;
     const value = metricValue(metric, doc.fine.v.map(column => column[index] ?? null));

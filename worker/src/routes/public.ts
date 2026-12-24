@@ -7,7 +7,7 @@ import type { PingTask } from '../db/types';
 import { adminSettingsOf, publicSettingsOf, readCore, sortedClients, toClientView, metaVersionOf } from '../store/core';
 import type { CoreDoc, LiveEntry } from '../store/types';
 import { buildLiveSnapshot, markViewerActive, readLiveEntries, viewerTtlMs } from '../store/live';
-import { queryGpu, queryPing, queryRecords, readNodeDoc, recentRecords } from '../store/history';
+import { COARSE_STEP_SEC, queryGpu, queryPing, queryRecords, readNodeDoc, recentRecords } from '../store/history';
 import { readWebsites, runtimeFor, toPublicWebsiteMonitor, listChecks } from '../store/websites';
 import { readSiteLogo } from '../store/themes';
 import { toPublicClient, type PublicClient } from '../utils/public-client';
@@ -38,6 +38,9 @@ function visibleClient(core: CoreDoc, uuid: string, includeHidden: boolean): boo
 /** 访客在看实时数据（前端在活跃窗口内带 viewer=active）时，让 Agent 切到高频上报，并顺带执行维护。 */
 async function afterLiveRead(c: AppContext, core: CoreDoc, source: 'bootstrap' | 'live'): Promise<void> {
   const app = services(c);
+  // Viewing an uninitialized project must not create a lease or a viewer row
+  // before the optional, insert-into-empty-only configuration import.
+  if (app.env.MONITOR_BACKEND === 'supabase' && !core.users.length && !core.clients.length) return;
   // 旧前端每分钟刷新 bootstrap 也会带 viewer=active，不能让它持续唤醒全部节点。
   if (source === 'live' && c.req.query('viewer') === 'active') {
     try {
@@ -141,8 +144,9 @@ publicRoutes.get('/recent/:uuid', async (c) => {
   const includeHidden = await wantsIncludeHidden(c);
   const core = await readCore(app);
   if (!visibleClient(core, uuid, includeHidden)) return noStoreJson([]);
-  const doc = await readNodeDoc(app, uuid);
-  return noStoreJson(recentRecords(doc, readIntParam(c.req.query('limit'), 30, 150)));
+  const limit = readIntParam(c.req.query('limit'), 30, 150);
+  const doc = await readNodeDoc(app, uuid, { mode: 'recent', limit });
+  return noStoreJson(recentRecords(doc, limit));
 });
 
 publicRoutes.get('/records/load', async (c) => {
@@ -163,13 +167,15 @@ publicRoutes.get('/records/load', async (c) => {
   const core = await readCore(app);
   const limit = readIntParam(c.req.query('limit'), 500, 1000);
   if (!visibleClient(core, uuid, includeHidden)) return noStoreJson(wantsPaged(c) ? pagedResult([], limit) : []);
-  const doc = await readNodeDoc(app, uuid);
   const now = app.now();
   const endMs = Math.min(end ? Date.parse(end) : now, cursor ?? Number.POSITIVE_INFINITY);
   const startMs = start ? Date.parse(start) : endMs - 3600_000;
-  const records = start || end
-    ? queryRecords(doc, startMs, endMs, limit)
-    : recentRecords(doc, readIntParam(c.req.query('limit'), 150, 500));
+  // Include one bucket beyond the cursor to detect overlap with fine samples.
+  const recentLimit = readIntParam(c.req.query('limit'), 150, 500);
+  const doc = await readNodeDoc(app, uuid, start || end
+    ? { mode: 'load', since: Math.floor(startMs / 1000), until: Math.ceil(endMs / 1000) + COARSE_STEP_SEC }
+    : { mode: 'recent', limit: recentLimit });
+  const records = start || end ? queryRecords(doc, startMs, endMs, limit) : recentRecords(doc, recentLimit);
   return noStoreJson(wantsPaged(c) ? pagedResult(records, limit) : records);
 });
 
@@ -191,9 +197,12 @@ publicRoutes.get('/records/gpu', async (c) => {
   const core = await readCore(app);
   const limit = readIntParam(c.req.query('limit'), 100, 2000);
   if (!visibleClient(core, uuid, includeHidden)) return noStoreJson(wantsPaged(c) ? pagedResult([], limit) : []);
-  const doc = await readNodeDoc(app, uuid);
   const endMs = Math.min(end ? Date.parse(end) : app.now(), cursor ?? Number.POSITIVE_INFINITY);
-  const records = queryGpu(doc, start ? Date.parse(start) : null, endMs, limit);
+  const startMs = start ? Date.parse(start) : null;
+  const doc = await readNodeDoc(app, uuid, {
+    mode: 'gpu', since: Math.ceil((startMs || 0) / 1000), until: Math.floor(endMs / 1000), limit,
+  });
+  const records = queryGpu(doc, startMs, endMs, limit);
   return noStoreJson(wantsPaged(c) ? pagedResult(records, limit) : records);
 });
 
@@ -210,7 +219,9 @@ publicRoutes.get('/records/ping', async (c) => {
   const core = await readCore(app);
   const limit = readIntParam(c.req.query('limit'), 120, 720);
   if (!visibleClient(core, uuid, includeHidden)) return noStoreJson(wantsPaged(c) ? pagedResult([], limit) : []);
-  const doc = await readNodeDoc(app, uuid);
+  const doc = await readNodeDoc(app, uuid, {
+    mode: 'ping', ids: [taskId], since: 0, until: cursor ? Math.floor(cursor / 1000) + COARSE_STEP_SEC : undefined,
+  });
   const records = queryPing(doc, taskId, { limit, cursorMs: cursor ?? undefined });
   return noStoreJson(wantsPaged(c) ? pagedResult(records, limit) : records);
 });
@@ -242,12 +253,16 @@ publicRoutes.get('/records/ping/batch', async (c) => {
   const includeHidden = await wantsIncludeHidden(c);
   const core = await readCore(app);
   if (!visibleClient(core, uuid, includeHidden)) return noStoreJson({});
-  const doc = await readNodeDoc(app, uuid);
+  const endMs = cursor ?? app.now();
+  const until = Math.floor(endMs / 1000);
+  const doc = await readNodeDoc(app, uuid, {
+    mode: 'ping', ids: specs.map(spec => spec.taskId), until: until + COARSE_STEP_SEC,
+    since: until - Math.max(...specs.map(spec => spec.limit * spec.intervalSec)),
+  });
   const result: Record<string, unknown> = {};
   for (const spec of specs) {
     // 按请求的时间跨度截取：limit 个点 × 采样间隔。
     const spanMs = spec.limit * spec.intervalSec * 1000;
-    const endMs = cursor ?? app.now();
     result[String(spec.taskId)] = queryPing(doc, spec.taskId, { limit: spec.limit, startMs: endMs - spanMs, cursorMs: endMs });
   }
   return noStoreJson(result);

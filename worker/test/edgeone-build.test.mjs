@@ -2,16 +2,16 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import vm from 'node:vm';
 import { buildSync } from 'esbuild';
+import { buildTestProject } from '../test-support/edgeone-project.mjs';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
+const root = await buildTestProject({});
 const routes = [
-  'edge-functions/api/[[path]].ts',
-  'edge-functions/agent/[[path]].ts',
-  'edge-functions/ping.ts',
+  'edge-functions/api/[[path]].js',
+  'edge-functions/agent/[[path]].js',
+  'edge-functions/ping.js',
   'edgeone-dist/edge-functions/api/[[path]].js',
   'edgeone-dist/edge-functions/agent/[[path]].js',
   'edgeone-dist/edge-functions/ping.js',

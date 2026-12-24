@@ -1,0 +1,28 @@
+从 EO KV 一次性迁移管理员和监控配置
+
+1. 在切换站点前，按文件名顺序执行 supabase/migrations 下的 SQL。
+   暂停后台配置修改，确认目标项目和 eo_monitor.documents 空表。
+   导入期间不要让站点连接新库。初始化管理员或写入任何文档后，导入都会拒绝执行。
+
+2. 取得原项目 MONITOR_KV 中键 eo_636f7265（core）的最新完整值，
+   将该 JSON 对象原样另存为仓库外的 UTF-8 文件，例如 /private/path/core.json。
+   只保存 value 里的对象，去掉导出包装。加密备份、KV 键值集合、节点历史均不适用。
+   文件包含管理员密码哈希、Agent 凭证及通知设置，请限制为本人可读，切勿上传或提交。
+
+3. 在仓库根目录使用 Node.js 24.5+ 先做本地校验。默认不读密钥、不联网、不写库。
+
+   node scripts/import-kv-core.mjs /private/path/core.json
+
+4. 核对管理员和节点数量。在受信任的本地终端通过环境变量配置目标项目的
+   SUPABASE_URL 及 SUPABASE_SECRET_KEY。密钥不放在命令行或仓库中。
+   确认目的项目后执行一次写入。
+
+   node scripts/import-kv-core.mjs /private/path/core.json --apply
+
+   收到导入确认后再切换站点。保留原 JWT_SECRET、ADMIN_RECOVERY_KEY 和
+   CRON_SECRET。用原账号登录，检查节点重新上报。若中途超时，先核对目标库。
+   若库中已有数据，脚本不会合并或替换，切勿为了重试而清空已有项目。
+
+只迁移原始 schema 1 的 core 文档，保留单管理员、节点标识、Agent Token 哈希、
+站点设置、任务、告警规则和主题元数据。历史曲线、运行状态、审计、上传的 Logo
+及主题资源文件由其他键保存，不会随 core 传输。自定义 Logo 和主题文件需重新上传。

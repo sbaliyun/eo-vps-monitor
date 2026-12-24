@@ -124,6 +124,7 @@ async function removeClients(c: AppContext, uuids: string[]) {
   }, { bumpMeta: true });
   if (outcome.removed > 0) {
     await pruneLiveEntries(app, uuids);
+    if (app.env.MONITOR_BACKEND === 'supabase') app.kv.reserveCriticalReadCapacity(uuids.length, 2);
     for (const uuid of uuids) {
       if (!app.kv.canSpend(3)) break;
       await app.kv.delete(nodeKey(uuid));
@@ -313,6 +314,7 @@ adminRoutes.post('/record/clear/all', async (c) => {
   const app = services(c);
   const core = await readCore(app, 0);
   let deleted = 0;
+  if (app.env.MONITOR_BACKEND === 'supabase') app.kv.reserveCriticalReadCapacity(core.clients.length, 2);
   for (const client of core.clients) {
     if (!app.kv.canSpend(3)) break;
     await app.kv.delete(nodeKey(client.uuid));

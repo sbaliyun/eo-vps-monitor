@@ -13,7 +13,7 @@ import type { MonitorRecord, PingTask, WebsiteCheckInput } from '../db/types';
 import type { AgentMeta, CoreDoc, LiveEntry, StoredClient, StoredWebsiteMonitor } from '../store/types';
 import { adminSettingsOf, readCore } from '../store/core';
 import { readLiveEntries, readViewersUntil, viewerTtlMs, writeLiveEntry } from '../store/live';
-import { appendGpuSnapshot, appendPingResults, appendRecords, loadMetricWindowStats, readNodeDocFresh, writeNodeDoc } from '../store/history';
+import { appendGpuSnapshot, appendPingResults, appendRecords, loadMetricWindowStats, mutateNodeDoc } from '../store/history';
 import { applySslObservation, applyWebsiteCheck, isHttpsMonitor, mutateWebsites, type SslObservation } from '../store/websites';
 import { normalizeMonitorReport, toMonitorRecord, type MonitorReportPayload } from '../utils/monitor-report';
 import { compactLiveReport } from '../utils/live-report-state';
@@ -541,27 +541,31 @@ export async function ingestReports(
   let persisted = false;
   let deferredHistory = false;
   if (writeHistory) {
-    if (app.kv.canSpend(2)) {
-      const doc = await readNodeDocFresh(app, uuid);
+    if (app.env.MONITOR_BACKEND === 'supabase' || app.kv.canSpend(2)) {
       const retentionHours = boundedInt(settings.record_preserve_time, 72, 1, 72);
+      const pingRetentionHours = boundedInt(settings.ping_record_preserve_time, retentionHours, 1, 72);
+      const pingTaskIds = core.ping_tasks.map(task => Number(task.id));
+      const rules = core.load_notifications.filter(rule => rule.clients.length === 0 || rule.clients.includes(uuid));
       const records: Array<{ timeMs: number; record: MonitorRecord }> = items.map(item => ({
         timeMs: item.timeMs,
         record: toMonitorRecord(uuid, new Date(item.timeMs).toISOString(), item.report),
       }));
-      persisted = appendRecords(doc, records, { nowMs: now, intervalSec: recordIntervalSec, retentionHours });
-      if (pings.length > 0) {
-        appendPingResults(doc, pings, {
-          nowMs: now,
-          intervalSec: pingIntervalSec,
-          retentionHours: boundedInt(settings.ping_record_preserve_time, retentionHours, 1, 72),
-          validTaskIds: new Set(core.ping_tasks.map(task => String(task.id))),
-        });
-      }
       const lastWithGpu = [...items].reverse().find(item => Array.isArray(item.report.gpus) && item.report.gpus.length > 0);
-      if (lastWithGpu) appendGpuSnapshot(doc, lastWithGpu.timeMs, lastWithGpu.report.gpus, retentionHours);
-      await evaluateLoadAlerts(app, core, client, settings, doc.load_alerts, (startMs, endMs, metric, threshold) =>
-        loadMetricWindowStats(doc, startMs, endMs, metric, threshold));
-      await writeNodeDoc(app, doc);
+      persisted = await mutateNodeDoc(app, uuid, {
+        nowMs: now, retentionHours, pingRetentionHours, pingTaskIds, rules,
+      }, async (doc, previous) => {
+        const changed = appendRecords(doc, records, { nowMs: now, intervalSec: recordIntervalSec, retentionHours });
+        if (pings.length > 0) {
+          appendPingResults(doc, pings, {
+            nowMs: now, intervalSec: pingIntervalSec, retentionHours: pingRetentionHours,
+            validTaskIds: new Set(pingTaskIds.map(String)),
+          });
+        }
+        if (lastWithGpu) appendGpuSnapshot(doc, lastWithGpu.timeMs, lastWithGpu.report.gpus, retentionHours);
+        await evaluateLoadAlerts(app, core, client, settings, doc.load_alerts, now, (id, startMs, endMs, metric, threshold) =>
+          loadMetricWindowStats(doc, startMs, endMs, metric, threshold, previous[id]));
+        return changed;
+      });
     } else {
       deferredHistory = true;
     }
@@ -588,9 +592,9 @@ async function evaluateLoadAlerts(
   client: StoredClient,
   settings: Record<string, string>,
   state: Record<string, number>,
-  stats: (startMs: number, endMs: number, metric: 'cpu' | 'ram' | 'load' | 'disk' | 'temp', threshold: number) => { samples: number; exceeded: number; avg_value: number },
+  now: number,
+  stats: (id: number, startMs: number, endMs: number, metric: 'cpu' | 'ram' | 'load' | 'disk' | 'temp', threshold: number) => { samples: number; exceeded: number; avg_value: number },
 ): Promise<void> {
-  const now = app.now();
   const rules = core.load_notifications.filter(rule => rule.clients.length === 0 || rule.clients.includes(client.uuid));
   const validIds = new Set(core.load_notifications.map(rule => String(rule.id)));
   for (const key of Object.keys(state)) if (!validIds.has(key)) delete state[key];
@@ -600,7 +604,7 @@ async function evaluateLoadAlerts(
     if (last && now - last < intervalMs) continue;
     const threshold = Number(rule.threshold ?? 80);
     const ratio = Math.max(0, Math.min(1, Number(rule.ratio ?? 0.8)));
-    const result = stats(now - intervalMs, now, rule.metric, threshold);
+    const result = stats(rule.id, now - intervalMs, now, rule.metric, threshold);
     if (result.samples < 2) continue;
     const exceedRatio = result.exceeded / result.samples;
     if (exceedRatio < ratio) continue;
