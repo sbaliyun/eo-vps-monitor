@@ -91,6 +91,7 @@ test('EO bootstrap refreshes never start or extend live mode, including old brow
   await h.live(undefined, true);
   const active = await h.policy();
   assert.equal(active.mode, 'active');
+  assert.equal(active.report_interval_sec, 10);
   assert.equal(active.sample_interval_sec, active.report_interval_sec);
   assert.equal(active.report_now, false, 'The HTTP reporter already sends in the same cycle');
   for (const delta of [60_000, 120_000, 180_000]) {
@@ -102,14 +103,14 @@ test('EO bootstrap refreshes never start or extend live mode, including old brow
   assert.equal((await h.policy()).mode, 'active', 'Real activity can still wake up the Agent');
 });
 
-for (const interval of [1, 3, 5]) {
+for (const interval of [1, 3, 5, 10]) {
   test(`real EO entry keeps ${interval}s reports online through a 35s old remote KV cache`, async t => {
     const clock = clockFor(t);
     const h = await eoHarness();
     const started = clock.now;
     await h.report({ report_interval: interval });
     const remoteCache = h.staleReader();
-    const expectedDeadline = started + 210_000;
+    const expectedDeadline = started + 270_000;
     assert.equal(h.entry().exp, expectedDeadline);
 
     for (let seconds = interval; seconds <= 35; seconds += interval) {
@@ -124,30 +125,31 @@ for (const interval of [1, 3, 5]) {
   });
 }
 
-test('real EO entry covers the active to idle120 upload window and expires after the deadline', async t => {
+test('real EO entry covers the active to idle180 upload window and expires after the deadline', async t => {
   const clock = clockFor(t);
   const h = await eoHarness();
   const started = clock.now;
   await h.live(undefined, true);
   assert.equal((await h.policy()).mode, 'active');
   clock.set(started + 119_999);
-  await h.report({ report_interval: 5 });
+  await h.report({ report_interval: 10 });
   const receipt = clock.now;
   const remoteCache = h.staleReader();
-  assert.equal(h.entry().exp, receipt + 210_000);
+  assert.equal(h.entry().exp, receipt + 270_000);
 
   clock.set(started + 120_001);
   const idle = await h.policy();
   assert.equal(idle.mode, 'idle');
-  assert.equal(idle.report_interval_sec, 120);
+  assert.equal(idle.report_interval_sec, 180);
+  assert.equal(idle.idle_policy_ttl_sec, 180);
   assert.equal(idle.sample_interval_sec, 60);
-  clock.set(receipt + 120_000 + 60_000 + 29_999);
+  clock.set(receipt + 180_000 + 60_000 + 29_999);
   assert.deepEqual((await h.live(remoteCache)).online, [h.client.uuid]);
-  clock.set(receipt + 210_001);
+  clock.set(receipt + 270_001);
   assert.deepEqual((await h.live(remoteCache)).online, []);
 });
 
-for (const idleInterval of [300, 3600]) {
+for (const idleInterval of [120, 300, 3600]) {
   test(`real EO entry honors idle${idleInterval} upload scheduling despite 60s sampling`, async t => {
     const clock = clockFor(t);
     const h = await eoHarness({ live_poll_idle_interval_sec: String(idleInterval) });
@@ -155,6 +157,7 @@ for (const idleInterval of [300, 3600]) {
     assert.equal(policy.mode, 'idle');
     assert.equal(policy.sample_interval_sec, 60);
     assert.equal(policy.report_interval_sec, idleInterval);
+    assert.equal(policy.idle_policy_ttl_sec, Math.min(idleInterval, 180));
     const receipt = clock.now;
     await h.report({ report_interval: policy.sample_interval_sec });
     const expectedTtl = (idleInterval + 60 + 30) * 1000;
@@ -181,7 +184,7 @@ test('real EO entry caps extreme report intervals and ignores future Agent clock
 
 test('real EO entry preserves legacy fallbacks and longer interval aliases above its floor', async t => {
   const clock = clockFor(t);
-  const h = await eoHarness();
+  const h = await eoHarness({ live_poll_idle_interval_sec: '120' });
   for (const [body, expectedTtl] of [
     [{ report_interval: undefined }, 210_000],
     [{ report_interval: 0 }, 210_000],

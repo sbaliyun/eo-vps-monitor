@@ -58,8 +58,10 @@ export async function mutateWebsites<T>(
   return result;
 }
 
+export type WebsiteIdentity = Pick<StoredWebsiteMonitor, 'id' | 'enabled' | 'config_revision'>;
+
 /** 取运行状态；配置修订号变化（编辑过配置）时视为全新监控。 */
-export function runtimeFor(doc: WebsitesDoc, monitor: StoredWebsiteMonitor): WebsiteRuntime {
+export function runtimeFor(doc: WebsitesDoc, monitor: WebsiteIdentity): WebsiteRuntime {
   const runtime = doc.monitors[String(monitor.id)];
   if (!runtime || runtime.config_revision !== monitor.config_revision) {
     return emptyRuntime(monitor.config_revision, monitor.enabled);
@@ -295,7 +297,7 @@ export interface SslObservation {
 const SSL_REWRITE_MS = 6 * 60 * 60 * 1000;
 
 /** 记录 Agent 读到的证书信息；返回是否有变化。 */
-export function applySslObservation(doc: WebsitesDoc, monitor: StoredWebsiteMonitor, ssl: SslObservation): boolean {
+export function applySslObservation(doc: WebsitesDoc, monitor: WebsiteIdentity, ssl: SslObservation): boolean {
   const runtime = runtimeFor(doc, monitor);
   const unchanged = runtime.ssl_expires_at === ssl.expires_at && (runtime.ssl_error ?? null) === ssl.error;
   const lastChecked = runtime.ssl_checked_at ? Date.parse(runtime.ssl_checked_at) : 0;

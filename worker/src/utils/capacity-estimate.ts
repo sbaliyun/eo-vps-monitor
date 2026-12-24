@@ -43,17 +43,20 @@ function scenario(input: CapacityResourceInput, activeSeconds: number) {
   const activeInterval = Math.max(3, input.activeIntervalSec);
   const idleInterval = Math.max(60, input.idleIntervalSec);
   const reports = n * (active / activeInterval + idle / idleInterval);
-  const policies = n * (active / 30 + idle / 60);
+  // 旧 Agent 在采样时检查策略 TTL。新 Agent 在上报响应中接收策略。
+  const activePolicyInterval = Math.ceil(30 / activeInterval) * activeInterval;
+  const idlePolicyInterval = Math.ceil(Math.min(idleInterval, 180) / 60) * 60;
+  const legacyPolicies = n * (active / activePolicyInterval + idle / idlePolicyInterval);
   const viewerPolls = active / activeInterval;
   const maintenanceRuns = 1440;
   const historyWrites = Math.min(reports, n * Math.max(DAY / Math.max(30, input.recordIntervalSec),
     input.pingTasksPerClient > 0 ? (input.pingTasksPerClient * DAY) / Math.max(60, input.pingIntervalSec) : 0));
-  const functionRequests = reports + policies + viewerPolls;
+  const functionRequests = reports + viewerPolls;
   const kvWrites = reports + historyWrites + active / 60 + maintenanceRuns * 2 + input.websiteEdgeChecksPerDay / 2;
-  const kvReads = reports + historyWrites + policies * 0.3 + viewerPolls * 0.6 + maintenanceRuns * 3;
+  const kvReads = reports + historyWrites + reports * 0.3 + viewerPolls * 0.6 + maintenanceRuns * 3;
   return {
     reports: Math.ceil(reports),
-    policies: Math.ceil(policies),
+    legacyPolicies: Math.ceil(legacyPolicies),
     functionRequests: Math.ceil(functionRequests),
     kvWrites: Math.ceil(kvWrites),
     kvReads: Math.ceil(kvReads),
@@ -80,7 +83,7 @@ export function buildResourceEstimates(input: CapacityResourceInput) {
   const resources: ResourceEstimate[] = [
     {
       key: 'function_requests', period: 'day', typical: typical.functionRequests, peak: peak.functionRequests, estimate: 'lower_bound',
-      notes: ['含 Agent 上报与策略拉取、一个访客的实时轮询；未含后台操作与额外访客。'],
+      notes: ['按全部 Agent 随上报接收策略和一名访客轮询估算。启动、回退、旧版策略请求及后台操作另计。'],
     },
     {
       key: 'kv_reads', period: 'day', typical: typical.kvReads, peak: peak.kvReads, estimate: 'estimate',
@@ -98,7 +101,8 @@ export function buildResourceEstimates(input: CapacityResourceInput) {
   return {
     resource_estimates: resources,
     monitor_reports_per_day: typical.reports,
-    agent_policy_requests_per_day: typical.policies,
+    agent_policy_requests_per_day: 0,
+    legacy_agent_policy_requests_per_day: typical.legacyPolicies,
     estimated_function_requests_per_day: typical.functionRequests,
     estimated_function_requests_peak_per_day: peak.functionRequests,
     estimated_kv_writes_per_day: typical.kvWrites,

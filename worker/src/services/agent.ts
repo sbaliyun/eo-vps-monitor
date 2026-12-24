@@ -10,11 +10,13 @@
 import type { AppServices } from '../platform/context';
 import { SubrequestBudgetExceeded } from '../platform/context';
 import type { MonitorRecord, PingTask, WebsiteCheckInput } from '../db/types';
-import type { AgentMeta, CoreDoc, LiveEntry, StoredClient, StoredWebsiteMonitor } from '../store/types';
+import type { AgentMeta, LiveEntry, StoredWebsiteMonitor } from '../store/types';
+import { isSupabaseBinding, MissingSupabaseRpc } from '../platform/supabase';
+import { readAgentContext, type AgentAuth, type AgentClient, type AgentConfig, type AgentMode } from '../store/agent-context';
 import { adminSettingsOf, readCore } from '../store/core';
-import { readLiveEntries, readViewersUntil, viewerTtlMs, writeLiveEntry } from '../store/live';
+import { nodeLiveKey, readLiveEntries, readViewersUntil, viewerTtlMs, writeLiveEntry } from '../store/live';
 import { appendGpuSnapshot, appendPingResults, appendRecords, loadMetricWindowStats, mutateNodeDoc } from '../store/history';
-import { applySslObservation, applyWebsiteCheck, isHttpsMonitor, mutateWebsites, type SslObservation } from '../store/websites';
+import { applySslObservation, applyWebsiteCheck, isHttpsMonitor, mutateWebsites, type SslObservation, type WebsiteIdentity } from '../store/websites';
 import { normalizeMonitorReport, toMonitorRecord, type MonitorReportPayload } from '../utils/monitor-report';
 import { compactLiveReport } from '../utils/live-report-state';
 import { isPublicIpAddress } from '../utils/request-ip';
@@ -36,9 +38,18 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 // 鉴权
 // ---------------------------------------------------------------------------
 
-export async function authenticateAgent(app: AppServices, token: string): Promise<{ core: CoreDoc; client: StoredClient } | null> {
+export async function authenticateAgent(app: AppServices, token: string, mode: AgentMode): Promise<AgentAuth | null> {
   if (!token || !isAgentTokenShape(token)) return null;
   const hash = await hashAgentToken(token);
+  const binding = app.env.MONITOR_KV;
+  if (isSupabaseBinding(binding)) {
+    try {
+      return await readAgentContext(binding, hash, mode);
+    } catch (error) {
+      // Older Supabase deployments still authenticate against the full core.
+      if (!(error instanceof MissingSupabaseRpc)) throw error;
+    }
+  }
   let core = await readCore(app);
   let client = core.clients.find(item => item.token_hash === hash) ?? null;
   if (!client && app.kv.peek('core') === undefined) {
@@ -59,7 +70,7 @@ function boundedInt(value: unknown, fallback: number, min: number, max: number):
   return Math.min(max, Math.max(min, number));
 }
 
-export function pingTasksForClient(core: CoreDoc, uuid: string, intervalSec: number): PingTask[] {
+export function pingTasksForClient(core: AgentConfig, uuid: string, intervalSec: number): PingTask[] {
   return core.ping_tasks
     .filter(task => task.all_clients || task.clients.includes(uuid))
     .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || (a.id ?? 0) - (b.id ?? 0))
@@ -67,7 +78,7 @@ export function pingTasksForClient(core: CoreDoc, uuid: string, intervalSec: num
 }
 
 /** 与原 cfm_agent_website_probe_tasks 相同的分配规则。 */
-export function websiteProbeTasksForClient(core: CoreDoc, uuid: string, regions: Map<string, string>, limit = 20): StoredWebsiteMonitor[] {
+export function websiteProbeTasksForClient(core: AgentConfig, uuid: string, regions: Map<string, string>, limit = 20): StoredWebsiteMonitor[] {
   const visibleClients = core.clients
     .filter(client => !client.hidden)
     .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name) || a.uuid.localeCompare(b.uuid));
@@ -100,14 +111,16 @@ export const SSL_PROBE_INTERVAL_SEC = 3600;
  * 负责检查 HTTPS 证书的节点。ssl_probe_client 为 off 时关闭，为节点 UUID 时固定该节点，
  * 为 auto（默认）时选排序最前、在线且声明支持 ssl_cert 的节点。
  */
-export function sslProbeClientUuid(core: CoreDoc, entries: Map<string, LiveEntry>, now: number): string | null {
+export function sslProbeClientUuid(core: AgentConfig, entries: Map<string, LiveEntry>, now: number): string | null {
   const setting = String(adminSettingsOf(core).ssl_probe_client || 'auto').trim();
   if (setting === 'off') return null;
+  if (setting !== 'auto' && core.snapshot) return setting;
   if (setting !== 'auto') return core.clients.some(client => client.uuid === setting) ? setting : null;
   const candidates = [...core.clients]
     .filter(client => !client.hidden)
     .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name) || a.uuid.localeCompare(b.uuid));
   for (const client of candidates) {
+    if (client.ssl) return client.uuid;
     const entry = entries.get(client.uuid);
     if (entry && entry.exp > now && entry.m?.features?.includes(SSL_CERT_FEATURE)) return client.uuid;
   }
@@ -131,14 +144,14 @@ async function pingPolicyVersion(tasks: PingTask[], intervalSec: number): Promis
   return Array.from(new Uint8Array(digest)).slice(0, 8).map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function buildAgentPolicy(app: AppServices, core: CoreDoc, client: StoredClient) {
+export async function buildAgentPolicy(app: AppServices, core: AgentConfig, client: AgentClient) {
   const settings = adminSettingsOf(core);
   const now = app.now();
-  const activeIntervalSec = boundedInt(settings.live_poll_active_interval_sec, 5, 3, 300);
-  const idleIntervalSec = boundedInt(settings.live_poll_idle_interval_sec, 120, 60, 3600);
+  const activeIntervalSec = boundedInt(settings.live_poll_active_interval_sec, 10, 3, 300);
+  const idleIntervalSec = boundedInt(settings.live_poll_idle_interval_sec, 180, 60, 3600);
   const viewerTtlSec = Math.floor(viewerTtlMs(settings) / 1000);
   const pingIntervalSec = boundedInt(settings.ping_record_persist_interval_sec, 120, 60, 3600);
-  const viewersUntil = await readViewersUntil(app, 10_000);
+  const viewersUntil = core.snapshot?.viewers_until ?? await readViewersUntil(app, 10_000);
   const active = viewersUntil > now;
   const pingTasks = pingTasksForClient(core, client.uuid, pingIntervalSec);
   const hasProbeMonitors = core.websites.some(monitor => monitor.enabled && monitor.agent_probe_mode !== 'off');
@@ -148,7 +161,7 @@ export async function buildAgentPolicy(app: AppServices, core: CoreDoc, client: 
   let sslTasks: StoredWebsiteMonitor[] = [];
   const needsRegions = hasProbeMonitors && core.websites.some(monitor => monitor.enabled && monitor.agent_probe_mode === 'country_auto');
   const needsSslChoice = httpsMonitors.length > 0 && sslSetting === 'auto';
-  const entries = needsRegions || needsSslChoice ? await readLiveEntries(app, null, 60_000) : new Map<string, LiveEntry>();
+  const entries = !core.snapshot && (needsRegions || needsSslChoice) ? await readLiveEntries(app, null, 60_000) : new Map<string, LiveEntry>();
   if (hasProbeMonitors) {
     const regions = new Map<string, string>();
     for (const client of core.clients) {
@@ -207,7 +220,7 @@ export async function buildAgentPolicy(app: AppServices, core: CoreDoc, client: 
     viewer_count: active ? 1 : 0,
     viewer_ttl_sec: viewerTtlSec,
     policy_ttl_sec: 30,
-    idle_policy_ttl_sec: 60,
+    idle_policy_ttl_sec: Math.min(idleIntervalSec, 180),
     ...(Number.isInteger(trafficResetDay) && trafficResetDay >= 1 && trafficResetDay <= 31 ? { traffic_reset_day: trafficResetDay } : {}),
     timestamp: now,
   };
@@ -262,7 +275,7 @@ function liveTtlMs(report: Record<string, unknown>, settings: Record<string, str
   // report_interval measures sampling, while idle uploads can batch many
   // samples. Include the server upload schedule, cross-edge cache delay and
   // scheduling overhead even when the last sample was sent in active mode.
-  const idleIntervalSec = boundedInt(settings.live_poll_idle_interval_sec, 120, 60, 3600);
+  const idleIntervalSec = boundedInt(settings.live_poll_idle_interval_sec, 180, 60, 3600);
   const minimumTtl = Math.max(HTTP_LIVE_TTL_FALLBACK_MS,
     idleIntervalSec * 1000 + EDGEONE_KV_CACHE_MAX_MS + EDGEONE_REPORT_SCHEDULING_MARGIN_MS);
   return Math.min(Math.max(legacyTtl, minimumTtl), HTTP_LIVE_TTL_MAX_MS);
@@ -373,7 +386,7 @@ function collectPingResults(reports: Array<{ report: MonitorReportPayload; timeM
 
 function collectWebsiteResults(
   reports: Array<{ report: MonitorReportPayload; timeMs: number }>,
-  core: CoreDoc,
+  core: AgentConfig,
   uuid: string,
 ): Array<{ monitor: StoredWebsiteMonitor; check: WebsiteCheckInput }> {
   const monitors = new Map(core.websites.map(monitor => [monitor.id, monitor]));
@@ -426,16 +439,20 @@ const CERT_ERROR_REASONS = new Set(['cert_expired', 'cert_invalid', 'cert_hostna
  */
 function collectSslObservations(
   reports: Array<{ report: MonitorReportPayload; timeMs: number }>,
-  core: CoreDoc,
-): Array<{ monitor: StoredWebsiteMonitor; ssl: SslObservation }> {
+  core: AgentConfig,
+): Array<{ monitor: WebsiteIdentity; ssl: SslObservation }> {
   const monitors = new Map(core.websites.map(monitor => [monitor.id, monitor]));
-  const latest = new Map<number, { monitor: StoredWebsiteMonitor; ssl: SslObservation }>();
+  const latest = new Map<number, { monitor: WebsiteIdentity; ssl: SslObservation }>();
   for (const { report, timeMs } of reports) {
     const raw = Array.isArray(report.website_probe_results) ? report.website_probe_results.slice(0, 50) : [];
     for (const item of raw as Array<Record<string, unknown>>) {
       if (!item || typeof item !== 'object') continue;
-      const monitor = monitors.get(Number(item.monitor_id));
-      if (!monitor || !monitor.enabled || !isHttpsMonitor(monitor) || item.config_revision !== monitor.config_revision) continue;
+      const id = Number(item.monitor_id);
+      const full = monitors.get(id);
+      const revision = core.snapshot?.ssl_revisions?.[String(id)];
+      const monitor = full && isHttpsMonitor(full) ? full
+        : revision ? { id, enabled: true, config_revision: revision } : null;
+      if (!monitor?.enabled || item.config_revision !== monitor.config_revision) continue;
       const expiresMs = typeof item.cert_expires_at === 'string' ? Date.parse(item.cert_expires_at) : Number.NaN;
       const reason = typeof item.effective_reason === 'string' ? item.effective_reason : '';
       const certError = CERT_ERROR_REASONS.has(reason) ? reason : null;
@@ -458,7 +475,7 @@ function collectSslObservations(
  * 旧版 Agent（HTTP 模式）把系统、CPU、地区等基础信息单独 POST 到 /api/clients/uploadBasicInfo。
  * 只合并进实时条目的 meta，不改变在线状态。
  */
-export async function ingestBasicInfo(app: AppServices, client: StoredClient, body: Record<string, unknown>, sourceIp: string): Promise<void> {
+export async function ingestBasicInfo(app: AppServices, client: AgentClient, body: Record<string, unknown>, sourceIp: string): Promise<void> {
   const now = app.now();
   const basic = { ...body };
   delete basic.token;
@@ -477,8 +494,8 @@ export function extractReportItems(body: Record<string, unknown>): Record<string
 
 export async function ingestReports(
   app: AppServices,
-  core: CoreDoc,
-  client: StoredClient,
+  core: AgentConfig,
+  client: AgentClient,
   rawReports: Record<string, unknown>[],
   sourceIp: string,
 ): Promise<IngestResult> {
@@ -501,9 +518,9 @@ export async function ingestReports(
   const allowedPingTasks = new Set(pingTasksForClient(core, uuid, pingIntervalSec).map(task => Number(task.id)));
   const pings = collectPingResults(items, allowedPingTasks);
   const recordEnabled = settings.record_enabled !== 'false';
-  const historyDueAt = (entry: LiveEntry | undefined) => (entry?.h || 0) + recordIntervalSec * 950;
+  const historyDueAt = (entry: Pick<LiveEntry, 'h'> | undefined) => (entry?.h || 0) + recordIntervalSec * 950;
   let writeHistory = false;
-  await writeLiveEntry(app, uuid, (previous) => {
+  const heartbeat = (previous: Pick<LiveEntry, 'm' | 'h'> | undefined): LiveEntry => {
     const merged = mergeAgentMeta(previous?.m || {}, items.map(item => item.report), sourceIp, now);
     ipChanges = merged.ipChanges;
     previousHistoryAt = previous?.h || 0;
@@ -515,7 +532,13 @@ export async function ingestReports(
       m: merged.meta,
       h: writeHistory ? now : previousHistoryAt,
     };
-  });
+  };
+  if (core.snapshot?.heartbeat) {
+    // The authentication RPC already read this node's metadata and history cursor.
+    await app.kv.put(nodeLiveKey(uuid), JSON.stringify(heartbeat(core.snapshot.heartbeat)));
+  } else {
+    await writeLiveEntry(app, uuid, heartbeat);
+  }
 
   // 2. Agent 网站探测结果（有才写）。
   const websiteResults = recordEnabled ? collectWebsiteResults(items, core, uuid) : [];
@@ -544,7 +567,7 @@ export async function ingestReports(
     if (app.env.MONITOR_BACKEND === 'supabase' || app.kv.canSpend(2)) {
       const retentionHours = boundedInt(settings.record_preserve_time, 72, 1, 72);
       const pingRetentionHours = boundedInt(settings.ping_record_preserve_time, retentionHours, 1, 72);
-      const pingTaskIds = core.ping_tasks.map(task => Number(task.id));
+      const pingTaskIds = core.snapshot?.ping_ids ?? core.ping_tasks.map(task => Number(task.id));
       const rules = core.load_notifications.filter(rule => rule.clients.length === 0 || rule.clients.includes(uuid));
       const records: Array<{ timeMs: number; record: MonitorRecord }> = items.map(item => ({
         timeMs: item.timeMs,
@@ -576,7 +599,7 @@ export async function ingestReports(
     queueAudit(app, 'system', 'ip_change', `IP 变更: ${client.name} ${ipChanges.join(', ')}`);
     if (settings.enable_ip_change_notification === 'true' && app.subrequests.canSpend(notificationCost(settings))) {
       try {
-        await sendNotification(app, settings, buildIpChangeNotification({ nodeName: client.name, parts: ipChanges }));
+        await sendNotification(app, await channelSettings(app, core, settings), buildIpChangeNotification({ nodeName: client.name, parts: ipChanges }));
       } catch (error) {
         if (!(error instanceof SubrequestBudgetExceeded)) throw error;
       }
@@ -586,17 +609,22 @@ export async function ingestReports(
   return { accepted: items.length, persisted, website_results: websiteApplied, deferred_history: deferredHistory };
 }
 
+async function channelSettings(app: AppServices, core: AgentConfig, settings: Record<string, string>) {
+  return core.snapshot && settings.notification_method !== 'none'
+    ? adminSettingsOf(await readCore(app, 0)) : settings;
+}
+
 async function evaluateLoadAlerts(
   app: AppServices,
-  core: CoreDoc,
-  client: StoredClient,
+  core: AgentConfig,
+  client: AgentClient,
   settings: Record<string, string>,
   state: Record<string, number>,
   now: number,
   stats: (id: number, startMs: number, endMs: number, metric: 'cpu' | 'ram' | 'load' | 'disk' | 'temp', threshold: number) => { samples: number; exceeded: number; avg_value: number },
 ): Promise<void> {
   const rules = core.load_notifications.filter(rule => rule.clients.length === 0 || rule.clients.includes(client.uuid));
-  const validIds = new Set(core.load_notifications.map(rule => String(rule.id)));
+  const validIds = new Set((core.snapshot?.rule_ids ?? core.load_notifications.map(rule => rule.id)).map(String));
   for (const key of Object.keys(state)) if (!validIds.has(key)) delete state[key];
   for (const rule of rules) {
     const intervalMs = Math.max(1, Number(rule.interval_min || 15)) * 60_000;
@@ -612,7 +640,7 @@ async function evaluateLoadAlerts(
     const label = METRIC_LABELS[rule.metric] || rule.metric;
     let sent = false;
     try {
-      sent = await sendNotification(app, settings, buildLoadNotification({
+      sent = await sendNotification(app, await channelSettings(app, core, settings), buildLoadNotification({
         ruleName: rule.name,
         nodeName: client.name || client.uuid,
         metricLabel: label,

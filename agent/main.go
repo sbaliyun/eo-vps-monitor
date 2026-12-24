@@ -42,6 +42,9 @@ const basicInfoRefreshInterval = 30 * time.Minute
 const defaultPingIntervalSec = 120
 const minReportInterval = 3 * time.Second
 const maxHTTPErrorBodyBytes = 4096
+
+// A successful ACK may include all ping and website probe definitions.
+const maxHTTPPolicyBodyBytes = 1 << 20
 const publicIPProbeTimeout = 3 * time.Second
 const publicIPProbeBodyLimit = 4096
 const maxReasonableCgroupLimit = uint64(1 << 60)
@@ -1322,78 +1325,82 @@ func executeWebsiteTCPProbeWithContext(ctx context.Context, task WebsiteProbeTas
 
 // ==================== Original Functions (Enhanced) ====================
 
+type httpReporter struct {
+	preparer               *reportPreparer
+	probes                 *pingReportState
+	sample, upload         time.Duration
+	lastUpload, nextPolicy time.Time
+	inline                 bool
+	pending                []Report
+}
+
 func runHTTPReporter() {
 	log.Println("HTTP reporter started")
-	preparer := &reportPreparer{}
-	pingState := newPingReportState()
-	defer pingState.close()
-	currentSampleInterval := normalizeReportDuration(time.Duration(reportInterval) * time.Second)
-	currentUploadInterval := currentSampleInterval
-	nextUploadAt := time.Now()
-	var pending []Report
-
-	// Policy caching — only refetch when TTL expires.
-	// On first cycle policyExpiresAt is zero so we fetch immediately.
-	var policy agentPolicy
-	var policyExpiresAt time.Time
-
+	interval := normalizeReportDuration(time.Duration(reportInterval) * time.Second)
+	reporter := httpReporter{
+		preparer: &reportPreparer{}, probes: newPingReportState(),
+		sample: interval, upload: interval,
+	}
+	defer reporter.probes.close()
 	for {
-		if time.Now().After(policyExpiresAt) {
-			if newPolicy, err := fetchAgentPolicy(); err == nil {
-				policy = newPolicy
-				// Pick TTL: use service-provided value, otherwise default idle=120s active=30s.
-				ttl := policy.IdlePolicyTTL
-				if ttl < 1 {
-					ttl = 120
-				}
-				if policy.Mode == "active" {
-					ttl = policy.PolicyTTL
-					if ttl < 1 {
-						ttl = 30
-					}
-				}
-				policyExpiresAt = time.Now().Add(time.Duration(ttl) * time.Second)
-				pingState.applyPolicy(policy)
-				applyTrafficResetDayPolicy(policy)
-				nextSampleInterval, nextUploadInterval := policyDurations(policy, currentSampleInterval)
-				if nextSampleInterval != currentSampleInterval || nextUploadInterval != currentUploadInterval {
-					currentSampleInterval = nextSampleInterval
-					currentUploadInterval = nextUploadInterval
-					reportInterval = int(currentSampleInterval / time.Second)
-					nextUploadAt = time.Now().Add(currentUploadInterval)
-					log.Printf("HTTP policy: mode=%s sample=%s upload=%s viewers=%d ttl=%ds cache=%ds",
-						policy.Mode,
-						currentSampleInterval,
-						currentUploadInterval,
-						policy.ViewerCount,
-						policy.ViewerTTLSec,
-						ttl,
-					)
-				}
-				if policy.ReportNow {
-					pending = append(pending, prepareReportsWithPing(preparer, pingState, currentSampleInterval)...)
-					_ = deliverHTTPReports(pingState, pending)
-					pending = nil
-					nextUploadAt = time.Now().Add(currentUploadInterval)
-				}
-			} else {
-				log.Printf("HTTP policy fetch failed: %v", err)
-				// Keep current policy but force a short retry.
-				if policyExpiresAt.IsZero() {
-					policyExpiresAt = time.Now().Add(30 * time.Second)
-				} else {
-					policyExpiresAt = time.Now().Add(60 * time.Second)
-				}
-			}
-		}
+		reporter.step(time.Now())
+		time.Sleep(reporter.sample)
+	}
+}
 
-		pending = append(pending, prepareReportsWithPing(preparer, pingState, currentSampleInterval)...)
-		if currentUploadInterval <= currentSampleInterval || !time.Now().Before(nextUploadAt) {
-			_ = deliverHTTPReports(pingState, pending)
-			pending = nil
-			nextUploadAt = time.Now().Add(currentUploadInterval)
+func (r *httpReporter) applyPolicy(policy agentPolicy, now time.Time) {
+	ttl := policy.IdlePolicyTTL
+	if ttl < 1 {
+		ttl = 120
+	}
+	if policy.Mode == "active" {
+		ttl = policy.PolicyTTL
+		if ttl < 1 {
+			ttl = 30
 		}
-		time.Sleep(currentSampleInterval)
+	}
+	r.nextPolicy = now.Add(time.Duration(ttl) * time.Second)
+	r.probes.applyPolicy(policy)
+	applyTrafficResetDayPolicy(policy)
+	sample, upload := policyDurations(policy, r.sample)
+	if sample != r.sample || upload != r.upload {
+		r.sample, r.upload = sample, upload
+		reportInterval = int(sample / time.Second)
+		log.Printf("HTTP policy: mode=%s sample=%s upload=%s viewers=%d ttl=%ds cache=%ds",
+			policy.Mode, sample, upload, policy.ViewerCount, policy.ViewerTTLSec, ttl)
+	}
+}
+
+func (r *httpReporter) step(now time.Time) {
+	// Bootstrap once. A legacy server, a failed upload, or an ACK without a
+	// usable policy restores the ordinary TTL-based GET path.
+	force := false
+	if !r.inline && !now.Before(r.nextPolicy) {
+		if policy, err := fetchAgentPolicy(); err == nil {
+			r.applyPolicy(policy, now)
+			force = policy.ReportNow
+		} else {
+			log.Printf("HTTP policy fetch failed: %v", err)
+			retry := 60 * time.Second
+			if r.nextPolicy.IsZero() {
+				retry = 30 * time.Second
+			}
+			r.nextPolicy = now.Add(retry)
+		}
+	}
+
+	r.pending = append(r.pending, prepareReportsWithPing(r.preparer, r.probes, r.sample)...)
+	if !force && !r.lastUpload.IsZero() && now.Before(r.lastUpload.Add(r.upload)) {
+		return
+	}
+	policy, err := deliverHTTPReports(r.probes, r.pending)
+	r.pending = nil
+	r.lastUpload = now
+	r.inline = err == nil && policy != nil
+	if r.inline {
+		// This upload already fulfilled report_now. Apply the new cadence to
+		// the next cycle without submitting the same sample a second time.
+		r.applyPolicy(*policy, now)
 	}
 }
 
@@ -3290,12 +3297,12 @@ func (p *reportPreparer) attachBasicInfoIfDue(report *Report, now time.Time) {
 	}
 }
 
-func sendHTTPReports(reports []Report) error {
+func sendHTTPReports(reports []Report) (*agentPolicy, error) {
 	if len(reports) == 0 {
-		return nil
+		return nil, nil
 	}
 	if len(reports) > maxReportsPerEnvelope {
-		return fmt.Errorf("report envelope exceeds %d reports", maxReportsPerEnvelope)
+		return nil, fmt.Errorf("report envelope exceeds %d reports", maxReportsPerEnvelope)
 	}
 	endpoint := serverURL + "/api/clients/report"
 	payload := any(reports[0])
@@ -3304,28 +3311,39 @@ func sendHTTPReports(reports []Report) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	resp, err := postJSONResponse(ctx, endpoint, payload, token)
+	resp, err := postJSONResponse(ctx, endpoint, payload, token, http.Header{"X-Agent-Policy": {"inline-v1"}})
 	if err != nil {
 		log.Printf("HTTP report failed: %v", err)
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return httpStatusError(resp)
+		return nil, httpStatusError(resp)
 	}
-	var accepted struct{ Success bool }
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxHTTPErrorBodyBytes)).Decode(&accepted); err != nil {
-		return fmt.Errorf("invalid report acknowledgement: %w", err)
+	var accepted struct {
+		Success bool            `json:"success"`
+		Policy  json.RawMessage `json:"policy"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxHTTPPolicyBodyBytes)).Decode(&accepted); err != nil {
+		return nil, fmt.Errorf("invalid report acknowledgement: %w", err)
 	}
 	if !accepted.Success {
-		return errors.New("server did not accept the report")
+		return nil, errors.New("server did not accept the report")
 	}
 	if len(reports) == 1 {
 		logReport("HTTP report accepted", reports[0])
 	} else {
 		log.Printf("HTTP report batch accepted: %d reports", len(reports))
 	}
-	return nil
+	// Keep the ACK independent of optional policy decoding: a malformed
+	// policy must not cause already accepted probe results to be retried.
+	if len(accepted.Policy) > 0 {
+		policy, err := decodeAgentPolicy(bytes.NewReader(accepted.Policy))
+		if err == nil {
+			return &policy, nil
+		}
+	}
+	return nil, nil
 }
 
 func fetchAgentPolicy() (agentPolicy, error) {
@@ -3347,8 +3365,12 @@ func fetchAgentPolicy() (agentPolicy, error) {
 		return agentPolicy{}, httpStatusError(resp)
 	}
 
+	return decodeAgentPolicy(io.LimitReader(resp.Body, maxHTTPPolicyBodyBytes))
+}
+
+func decodeAgentPolicy(body io.Reader) (agentPolicy, error) {
 	var policy agentPolicy
-	if err := json.NewDecoder(resp.Body).Decode(&policy); err != nil {
+	if err := json.NewDecoder(body).Decode(&policy); err != nil {
 		return agentPolicy{}, err
 	}
 	if policy.Type != "policy" {
@@ -3406,7 +3428,7 @@ func postJSON(endpoint string, data interface{}, bearerToken string) error {
 }
 
 func postJSONWithContext(ctx context.Context, endpoint string, data interface{}, bearerToken string) error {
-	resp, err := postJSONResponse(ctx, endpoint, data, bearerToken)
+	resp, err := postJSONResponse(ctx, endpoint, data, bearerToken, nil)
 	if err != nil {
 		return err
 	}
@@ -3417,7 +3439,7 @@ func postJSONWithContext(ctx context.Context, endpoint string, data interface{},
 	return nil
 }
 
-func postJSONResponse(ctx context.Context, endpoint string, data interface{}, bearerToken string) (*http.Response, error) {
+func postJSONResponse(ctx context.Context, endpoint string, data interface{}, bearerToken string, headers http.Header) (*http.Response, error) {
 	body, err := json.Marshal(data)
 	if err != nil {
 		return nil, err
@@ -3425,6 +3447,9 @@ func postJSONResponse(ctx context.Context, endpoint string, data interface{}, be
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
+	}
+	if headers != nil {
+		req.Header = headers.Clone()
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if bearerToken != "" {

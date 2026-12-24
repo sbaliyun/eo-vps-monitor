@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { normalizePublicSettings } from '../utils/publicSettings.ts';
 
 const {
   DEFAULT_LIVE_POLL_CONFIG,
@@ -65,9 +66,14 @@ assert.equal(
 );
 assert.equal(
   getLivePollDelay({ hidden: false, activeSince: 1_000, now: 1_000 + config.activeMaxDurationMs, config }),
-  config.idleIntervalMs,
-  '超过 activeMaxDuration 后回落到 idle',
+  70_000,
+  '观看窗口 120 秒后等到第 190 秒再补读一次，覆盖 180 秒的空闲上报周期',
 );
+assert.equal(getLivePollDelay({ hidden: false, activeSince: 1_000, now: 191_000, config }), 180_000, '补读后按 idle 间隔轮询');
+assert.equal(getLivePollDelay({ hidden: true, activeSince: 1_000, now: 121_000, config }), 180_000, '后台不补读');
+const legacy = normalizeLivePollConfig(normalizePublicSettings({ live_poll_active_interval_sec: '3', live_poll_idle_interval_sec: '120' }));
+assert.equal(legacy.activeIntervalMs, 3_000);
+assert.equal(getLivePollDelay({ hidden: false, activeSince: 1_000, now: 121_000, config: legacy }), 120_000, '旧配置保留原始空闲周期');
 assert.equal(
   getLivePollDelay({ hidden: false, activeSince: 1_000, now: 1_000 + config.activeMaxDurationMs - 1, config }),
   config.activeIntervalMs,
@@ -77,10 +83,11 @@ assert.equal(
 // --- 配置归一化与边界裁剪 ---
 const defaults = normalizeLivePollConfig(undefined);
 assert.deepEqual(defaults, {
-  activeIntervalMs: 5_000,
-  idleIntervalMs: 120_000,
+  activeIntervalMs: 10_000,
+  idleIntervalMs: 180_000,
   activeMaxDurationMs: 120_000,
 });
+assert.deepEqual(normalizeLivePollConfig(normalizePublicSettings({})), defaults, '公开设置缺失时使用同一组默认值');
 assert.deepEqual(
   defaults,
   DEFAULT_LIVE_POLL_CONFIG,

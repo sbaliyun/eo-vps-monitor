@@ -167,15 +167,15 @@ export const SETTING_SCHEMA = {
   },
   live_poll_active_interval_sec: {
     type: 'integer',
-    // 有人查看实时面板时 Agent 的上报间隔。ESA 每次上报都是一次函数请求 + KV 写入，默认 5 秒。
-    defaultValue: '5',
+    // 实时面板轮询和 Agent 高频上报使用同一间隔。
+    defaultValue: '10',
     public: true,
     min: 3,
     max: 300,
   },
   live_poll_idle_interval_sec: {
     type: 'integer',
-    defaultValue: '120',
+    defaultValue: '180',
     public: true,
     min: 60,
     max: 3600,

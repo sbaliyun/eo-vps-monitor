@@ -1,6 +1,5 @@
-export const LIVE_POLL_INTERVAL_ACTIVE = 5000;
-export const LIVE_POLL_INTERVAL_IDLE = 2 * 60 * 1000;
-// 与 normalizeLivePollConfig 的默认值保持一致（此前是 10 分钟，与设置默认值不符）
+export const LIVE_POLL_INTERVAL_ACTIVE = 10_000;
+export const LIVE_POLL_INTERVAL_IDLE = 180_000;
 export const LIVE_POLL_ACTIVE_MAX_DURATION = 2 * 60 * 1000;
 export const LIVE_POLL_SETTINGS_UPDATED_EVENT = 'cf-monitor:live-poll-settings-updated';
 
@@ -47,9 +46,9 @@ function secondsToMsSetting(
 
 export function normalizeLivePollConfig(settings: LivePollSettings | null | undefined): LivePollConfig {
   return {
-    activeIntervalMs: secondsToMsSetting(settings?.live_poll_active_interval_sec, 5, 3, 300),
-    idleIntervalMs: secondsToMsSetting(settings?.live_poll_idle_interval_sec, 120, 60, 3600),
-    activeMaxDurationMs: secondsToMsSetting(settings?.live_poll_active_max_duration_sec, 120, 60, 3600),
+    activeIntervalMs: secondsToMsSetting(settings?.live_poll_active_interval_sec, LIVE_POLL_INTERVAL_ACTIVE / 1000, 3, 300),
+    idleIntervalMs: secondsToMsSetting(settings?.live_poll_idle_interval_sec, LIVE_POLL_INTERVAL_IDLE / 1000, 60, 3600),
+    activeMaxDurationMs: secondsToMsSetting(settings?.live_poll_active_max_duration_sec, LIVE_POLL_ACTIVE_MAX_DURATION / 1000, 60, 3600),
   };
 }
 
@@ -66,6 +65,12 @@ export function getLivePollDelay({
 }) {
   if (hidden) return config.idleIntervalMs;
   if (typeof activeSince === 'number' && now - activeSince >= config.activeMaxDurationMs) {
+    // Agent 最迟在下次空闲上报时收到策略。若观看窗口先结束，可见页面在该次
+    // 上报后补读一次，不再附带 viewer=active，也不重置用户活动时间。
+    if (config.idleIntervalMs > config.activeMaxDurationMs) {
+      const remaining = activeSince + config.idleIntervalMs + config.activeIntervalMs - now;
+      if (remaining > 0) return Math.min(config.idleIntervalMs, Math.max(config.activeIntervalMs, remaining));
+    }
     return config.idleIntervalMs;
   }
   return config.activeIntervalMs;

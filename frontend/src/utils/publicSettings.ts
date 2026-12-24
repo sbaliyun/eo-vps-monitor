@@ -1,4 +1,5 @@
 import { fetchWithBootstrapRetry } from './api.ts';
+import { DEFAULT_LIVE_POLL_CONFIG } from '../contexts/livePolling.ts';
 
 const PUBLIC_SETTINGS_CACHE_MS = 30_000;
 
@@ -31,9 +32,9 @@ const DEFAULT_PUBLIC_SETTINGS: PublicSettings = {
   script_domain: '',
   site_logo_url: '',
   ping_record_persist_interval_sec: '120',
-  live_poll_active_interval_sec: '3',
-  live_poll_idle_interval_sec: '120',
-  live_poll_active_max_duration_sec: '120',
+  live_poll_active_interval_sec: String(DEFAULT_LIVE_POLL_CONFIG.activeIntervalMs / 1000),
+  live_poll_idle_interval_sec: String(DEFAULT_LIVE_POLL_CONFIG.idleIntervalMs / 1000),
+  live_poll_active_max_duration_sec: String(DEFAULT_LIVE_POLL_CONFIG.activeMaxDurationMs / 1000),
   active_theme: 'monitor',
   theme_settings: {
     backgroundImageUrlDesktop: '',
@@ -88,9 +89,9 @@ export function normalizePublicSettings(payload: unknown): PublicSettings | null
     script_domain: stringSetting(record.script_domain, DEFAULT_PUBLIC_SETTINGS.script_domain, 256),
     site_logo_url: stringSetting(record.site_logo_url, DEFAULT_PUBLIC_SETTINGS.site_logo_url, 256),
     ping_record_persist_interval_sec: secondsSetting(record.ping_record_persist_interval_sec, '120', 60, 3600),
-    live_poll_active_interval_sec: secondsSetting(record.live_poll_active_interval_sec, '3', 3, 300),
-    live_poll_idle_interval_sec: secondsSetting(record.live_poll_idle_interval_sec, '120', 60, 3600),
-    live_poll_active_max_duration_sec: secondsSetting(record.live_poll_active_max_duration_sec, '120', 60, 3600),
+    live_poll_active_interval_sec: secondsSetting(record.live_poll_active_interval_sec, DEFAULT_PUBLIC_SETTINGS.live_poll_active_interval_sec, 3, 300),
+    live_poll_idle_interval_sec: secondsSetting(record.live_poll_idle_interval_sec, DEFAULT_PUBLIC_SETTINGS.live_poll_idle_interval_sec, 60, 3600),
+    live_poll_active_max_duration_sec: secondsSetting(record.live_poll_active_max_duration_sec, DEFAULT_PUBLIC_SETTINGS.live_poll_active_max_duration_sec, 60, 3600),
     active_theme: activeThemeSetting(record.active_theme, DEFAULT_PUBLIC_SETTINGS.active_theme),
     theme_settings: {
       backgroundImageUrlDesktop: stringSetting(

@@ -46,6 +46,12 @@ const publicSettings = buildPublicSettings({
 assert.equal(publicSettings.site_logo_url, '/api/site-logo?v=1');
 assert.equal('site_logo_data' in publicSettings, false);
 assert.equal('site_logo_type' in publicSettings, false);
+assert.equal(publicSettings.live_poll_active_interval_sec, '10');
+assert.equal(publicSettings.live_poll_idle_interval_sec, '180');
+assert.equal(publicSettings.live_poll_active_max_duration_sec, '120');
+const customPoll = buildPublicSettings({ live_poll_active_interval_sec: '3', live_poll_idle_interval_sec: '120' });
+assert.equal(customPoll.live_poll_active_interval_sec, '3');
+assert.equal(customPoll.live_poll_idle_interval_sec, '120');
 
 // webhook 自指：写入路径拦，读取路径不拦。
 const SELF = 'monitor.example.com';

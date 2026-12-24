@@ -5,7 +5,7 @@ import { Clock, Database, Gauge, RefreshCw, Save, Server } from 'lucide-react';
 import { toast } from 'sonner';
 import Loading from '../../components/Loading';
 import { useApi } from '../../contexts/AuthContext';
-import { LIVE_POLL_SETTINGS_UPDATED_EVENT } from '../../contexts/livePolling';
+import { DEFAULT_LIVE_POLL_CONFIG, LIVE_POLL_SETTINGS_UPDATED_EVENT } from '../../contexts/livePolling';
 import { SettingCard, SettingInput, SettingToggle } from '../../components/admin/SettingCard';
 import { getChangedSettings, type SettingsMap } from '../../utils/settingsDiff';
 import { notifyPublicDataUpdated } from '../../utils/publicDataEvents';
@@ -24,10 +24,10 @@ interface CapacityEstimate {
 
 const DEFAULT_RETENTION_HOURS = 72;
 const MAX_RETENTION_HOURS = 72;
-const DEFAULT_ACTIVE_SAMPLE_SEC = 5;
-const DEFAULT_IDLE_UPLOAD_SEC = 120;
+const DEFAULT_ACTIVE_SAMPLE_SEC = DEFAULT_LIVE_POLL_CONFIG.activeIntervalMs / 1000;
+const DEFAULT_IDLE_UPLOAD_SEC = DEFAULT_LIVE_POLL_CONFIG.idleIntervalMs / 1000;
 const MIN_IDLE_UPLOAD_SEC = 60;
-const DEFAULT_VIEWER_TTL_SEC = 120;
+const DEFAULT_VIEWER_TTL_SEC = DEFAULT_LIVE_POLL_CONFIG.activeMaxDurationMs / 1000;
 const DEFAULT_RECORD_PERSIST_SEC = 120;
 const DEFAULT_PING_RECORD_PERSIST_SEC = 120;
 const DEFAULT_DAILY_VIEW_MINUTES = 60;
@@ -351,34 +351,34 @@ export default function SettingsGeneral() {
               />
               <SettingInput
                 label="有人观看时 · 上报间隔（秒）"
-                description="前台有访客在看时 Agent 的上报间隔。缩短间隔会增加函数请求与 KV 写入；跨节点 KV 缓存同步可能延迟约 60 秒"
+                description="前台有访客活动时，面板轮询与 Agent 上报的间隔。缩短间隔会增加函数请求和数据库写入"
                 value={getSettingValue(settings, 'live_poll_active_interval_sec', String(DEFAULT_ACTIVE_SAMPLE_SEC))}
                 onChange={(value) => updateSetting('live_poll_active_interval_sec', value)}
                 type="number"
-                placeholder="5"
+                placeholder={String(DEFAULT_ACTIVE_SAMPLE_SEC)}
                 width="100%"
               />
               <SettingInput
                 label="无人观看时 · 上报间隔（秒）"
-                description="没有访客时的上报间隔，最少 60 秒；Agent 每分钟采样一次，按该间隔批量上报"
+                description="至少 60 秒。Agent 每分钟采样，批量上报时接收新策略。打开面板后可能要等到下一次上报才会切换到高频模式"
                 value={getSettingValue(settings, 'live_poll_idle_interval_sec', String(DEFAULT_IDLE_UPLOAD_SEC))}
                 onChange={(value) => updateSetting('live_poll_idle_interval_sec', value)}
                 type="number"
-                placeholder="120"
+                placeholder={String(DEFAULT_IDLE_UPLOAD_SEC)}
                 width="100%"
               />
               <SettingInput
                 label="观看状态保持时长（秒）"
-                description="访客最后一次轮询后，Agent 保持高频上报多久。观看状态在 Agent 拉取策略后生效，跨节点 KV 缓存可能延迟同步"
+                description="访客停止操作后，面板保持高频轮询的时长。若短于空闲上报间隔，部分节点可能错过短暂访问"
                 value={getSettingValue(settings, 'live_poll_active_max_duration_sec', String(DEFAULT_VIEWER_TTL_SEC))}
                 onChange={(value) => updateSetting('live_poll_active_max_duration_sec', value)}
                 type="number"
-                placeholder="120"
+                placeholder={String(DEFAULT_VIEWER_TTL_SEC)}
                 width="100%"
               />
               <SettingInput
                 label="历史记录间隔（秒）"
-                description="每个节点记录历史点的间隔，最少 30 秒；历史按节点打包保存到 KV"
+                description="每个节点记录历史点的间隔，最少 30 秒"
                 value={getSettingValue(settings, 'record_persist_interval_sec', String(DEFAULT_RECORD_PERSIST_SEC))}
                 onChange={(value) => updateSetting('record_persist_interval_sec', value)}
                 type="number"
@@ -415,7 +415,7 @@ export default function SettingsGeneral() {
                     <Text id="general-settings-calculated-title" size="2" weight="bold">EdgeOne 用量估算</Text>
                   </Flex>
                   <Text size="1" color="gray" className="quota-reference-line">
-                    按当前输入估算函数请求、KV 读写次数与存储量，实际额度和计费以腾讯云控制台为准。
+                    函数请求按全部 Agent 随上报接收策略估算。旧版额外请求按全部节点单独拉取策略估算。KV 用量仅适用于原生 KV 模式。
                   </Text>
                 </Flex>
                 <Flex align="center" gap="2" wrap="wrap" className="quota-estimate-actions">
@@ -457,7 +457,7 @@ export default function SettingsGeneral() {
                 <div className="quota-estimate-metric-column quota-estimate-metric-column-medium">
                   <EstimateMetric label="每日观看时间" value={`${derived.dailyViewMinutes} 分钟`} tone="blue" />
                   <EstimateMetric label="Agent 上报/天" value={formatInteger(derived.estimate.monitor_reports_per_day)} tone="green" />
-                  <EstimateMetric label="策略拉取/天" value={formatInteger(derived.estimate.agent_policy_requests_per_day)} tone="green" />
+                  <EstimateMetric label="旧版额外请求/天" value={formatInteger(derived.estimate.legacy_agent_policy_requests_per_day)} tone="green" />
                 </div>
                 <div className="quota-estimate-metric-column quota-estimate-metric-column-long">
                   <EstimateMetric label="KV 读取/天" value={formatInteger(derived.estimate.estimated_kv_reads_per_day)} tone="blue" density="long" />
@@ -468,7 +468,7 @@ export default function SettingsGeneral() {
               <Flex direction="column" gap="1" mt="3">
                 <Flex align="center" gap="2"><Clock size={14} /><Text size="2" weight="bold">外部定时触发（可选）</Text></Flex>
                 <Text size="1" color="gray">
-                  本版本的维护任务（离线/到期告警、网站检测）由 Agent 拉取策略和访客访问触发。
+                  本版本的维护任务（离线/到期告警、网站检测）由 Agent 获取策略和访客访问触发。
                   若所有节点都离线仍需告警，可用任意外部定时服务（如 GitHub Actions、cron-job.org）每 1~5 分钟请求下面的地址：
                 </Text>
                 <Text size="1" style={{ fontFamily: 'var(--font-mono, monospace)', wordBreak: 'break-all' }}>{cronUrl || '（需要配置 JWT_SECRET 或 CRON_SECRET）'}</Text>

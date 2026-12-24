@@ -83,7 +83,9 @@ function pgRpc(query) {
   const literal = x => quote(JSON.stringify(x)) + '::jsonb';
   return async (name, p) => {
     let sql;
-    if (name === 'eo_monitor_get_many') {
+    if (name === 'eo_monitor_agent_context') {
+      sql = name + '(' + quote(p.p_hash) + ',' + quote(p.p_mode) + ')';
+    } else if (name === 'eo_monitor_get_many') {
       sql = name + '(array[' + p.p_keys.map(quote).join(',') + ']::text[])';
     } else if (name === 'eo_monitor_put') {
       sql = name + '(' + quote(p.p_key) + ',' + quote(p.p_value) + ')';

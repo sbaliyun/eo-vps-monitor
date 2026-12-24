@@ -87,11 +87,11 @@ func TestReauditBasicInfoHTTPFailureRetainsUntilAccepted(t *testing.T) {
 					if first[0].BasicInfo == nil {
 						t.Fatal("fixture did not collect initial basic info")
 					}
-					if err := deliverHTTPReports(state, first); err == nil {
+					if _, err := deliverHTTPReports(state, first); err == nil {
 						t.Fatal("injected rejection was accepted")
 					}
 					second := prepareReportsWithPing(preparer, state, 3*time.Second)
-					if err := deliverHTTPReports(state, second); err != nil {
+					if _, err := deliverHTTPReports(state, second); err != nil {
 						t.Fatal(err)
 					}
 					mutex.Lock()

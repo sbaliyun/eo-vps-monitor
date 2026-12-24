@@ -177,7 +177,7 @@ func TestAUD30HTTPRetriesOriginalResultsAndTimestampUntilAccepted(t *testing.T) 
 			oldURL, oldToken := serverURL, token
 			serverURL, token = server.URL, "fixture-token"
 			defer func() { serverURL, token = oldURL, oldToken }()
-			if err := deliverHTTPReports(state, reports); err == nil {
+			if _, err := deliverHTTPReports(state, reports); err == nil {
 				t.Fatal("unsuccessful response released results")
 			}
 			state.mu.Lock()
@@ -187,7 +187,7 @@ func TestAUD30HTTPRetriesOriginalResultsAndTimestampUntilAccepted(t *testing.T) 
 				t.Fatalf("only %d results retained", retained)
 			}
 			retry := state.takeRetryReports()
-			if err := deliverHTTPReports(state, retry); err != nil {
+			if _, err := deliverHTTPReports(state, retry); err != nil {
 				t.Fatal(err)
 			}
 			state.mu.Lock()

@@ -83,7 +83,7 @@ test('Agent：鉴权、上报、实时数据、策略切换与 KV 操作预算',
 
     const active = await h.agent('GET', '/api/clients/policy', token);
     assert.equal(active.json.mode, 'active');
-    assert.equal(active.json.report_interval_sec, 5);
+    assert.equal(active.json.report_interval_sec, 10);
 
     const clients = await h.call('GET', '/api/clients', { cookieJar: false });
     assert.equal(clients.json[0].cpu_name, 'AMD EPYC');

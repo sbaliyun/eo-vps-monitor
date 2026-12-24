@@ -2,7 +2,7 @@
  * 定时维护：替代 Cloudflare Cron Triggers。
  *
  * 本版本的维护任务由以下请求触发（本地节流与 KV 标记尽力限制为约每分钟一次）：
- *  - Agent 拉取策略（/api/clients/policy，空闲时约每分钟一次）；
+ *  - Agent 拉取策略或随上报接收策略（/api/clients/policy、/api/clients/report）；
  *  - 访客轮询实时数据；
  *  - 外部定时器调用 /api/cron（可选，见 README）。
  *

@@ -3,6 +3,7 @@
  */
 
 import { Hono } from 'hono';
+import type { AgentMode } from '../store/agent-context';
 import { adminSettingsOf } from '../store/core';
 import { localRateLimit } from '../store/ratelimit';
 import { authenticateAgent, buildAgentPolicy, extractReportItems, ingestBasicInfo, ingestReports, pingTasksForClient } from '../services/agent';
@@ -20,7 +21,7 @@ function bearerToken(c: AppContext): string {
   return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
 }
 
-async function requireAgent(c: AppContext) {
+async function requireAgent(c: AppContext, mode: AgentMode) {
   const app = services(c);
   const ip = clientIp(c);
   const attempt = localRateLimit(`agent-auth-attempt:${ip}`, 600, 60_000, app.now());
@@ -29,7 +30,7 @@ async function requireAgent(c: AppContext) {
     return { response: c.json({ error: '请求过于频繁' }, 429) };
   }
   const token = bearerToken(c);
-  const auth = token ? await authenticateAgent(app, token) : null;
+  const auth = token ? await authenticateAgent(app, token, mode) : null;
   if (!auth) {
     const failure = localRateLimit(`agent-auth-failure:${ip}`, 20, 60_000, app.now());
     if (!failure.allowed) {
@@ -44,7 +45,7 @@ async function requireAgent(c: AppContext) {
 agentRoutes.post('/register', (c) => c.json({ error: '自动注册已移除，请在后台添加节点后使用安装命令' }, 410));
 
 agentRoutes.get('/policy', async (c) => {
-  const result = await requireAgent(c);
+  const result = await requireAgent(c, 'policy');
   if ('response' in result) return result.response;
   const app = services(c);
   const policy = await buildAgentPolicy(app, result.auth.core, result.auth.client);
@@ -54,7 +55,8 @@ agentRoutes.get('/policy', async (c) => {
 });
 
 agentRoutes.post('/report', async (c) => {
-  const result = await requireAgent(c);
+  const inline = c.req.header('X-Agent-Policy') === 'inline-v1';
+  const result = await requireAgent(c, inline ? 'inline' : 'report');
   if ('response' in result) return result.response;
   const app = services(c);
   const { core, client } = result.auth;
@@ -74,8 +76,19 @@ agentRoutes.post('/report', async (c) => {
   if (items.length === 0) return c.json({ error: '上报数据不能为空' }, 400);
   try {
     const ingest = await ingestReports(app, core, client, items, clientIp(c, ''));
+    // Older agents have a 4 KiB ACK limit. Only negotiate inline policies
+    // explicitly, and never turn an accepted batch into a failed upload.
+    let policy;
+    if (inline) {
+      try {
+        policy = await buildAgentPolicy(app, core, client);
+      } catch {
+        console.warn('[agent] inline policy unavailable; agent will refresh separately');
+      }
+      if (app.kv.remaining() >= 4) app.waitUntil(maybeRunMaintenance(app, 'agent'));
+    }
     app.waitUntil(flushAudit(app, Number(adminSettingsOf(core).audit_log_preserve_time || 2160)));
-    return c.json({ success: true, persisted: ingest.persisted, accepted: ingest.accepted });
+    return c.json({ success: true, persisted: ingest.persisted, accepted: ingest.accepted, policy });
   } catch (error) {
     console.error('[agent] report failed:', error instanceof Error ? error.message : String(error));
     return c.json({ error: '上报失败' }, 500);
@@ -83,7 +96,7 @@ agentRoutes.post('/report', async (c) => {
 });
 
 agentRoutes.get('/ping/tasks', async (c) => {
-  const result = await requireAgent(c);
+  const result = await requireAgent(c, 'ping');
   if ('response' in result) return result.response;
   const settings = adminSettingsOf(result.auth.core);
   const interval = Math.min(3600, Math.max(60, Number(settings.ping_record_persist_interval_sec) || 120));
@@ -94,7 +107,7 @@ agentRoutes.get('/ping/tasks', async (c) => {
 
 // 旧版 Agent 单独上报基础信息（系统、CPU、地区等）；新版随 /report 的 basic_info 一起上报。
 agentRoutes.post('/uploadBasicInfo', async (c) => {
-  const result = await requireAgent(c);
+  const result = await requireAgent(c, 'basic');
   if ('response' in result) return result.response;
   const parsed = await readJsonWithLimit(c.req.raw, 64 * 1024);
   if (!parsed.ok || !isObject(parsed.body)) return c.json({ error: '基础信息 JSON 格式错误' }, 400);

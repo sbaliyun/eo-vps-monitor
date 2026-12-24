@@ -1,6 +1,8 @@
 import { readEnvString, type AppEnv } from './env.ts';
 import { type EdgeOneKvBinding, KvUnavailableError } from './kv.ts';
 
+export class MissingSupabaseRpc extends KvUnavailableError {}
+
 export interface SupabaseBinding extends EdgeOneKvBinding {
   readonly backend: 'supabase';
   rpc<T>(name: string, args: Record<string, unknown>): Promise<T>;
@@ -55,7 +57,13 @@ function makeBinding(origin: string, secret: string): SupabaseBinding {
       });
       if (!response.ok) {
         // PostgREST errors can include an entire failing row, including tokens.
-        await response.body?.cancel().catch(() => {});
+        // Only an absent PostgREST function permits the pre-migration read path.
+        if (response.status === 404) {
+          const body = await response.json().catch(() => null) as { code?: string } | null;
+          if (body?.code === 'PGRST202') throw new MissingSupabaseRpc('Supabase RPC ' + name + ' 未安装');
+        } else {
+          await response.body?.cancel().catch(() => {});
+        }
         throw new KvUnavailableError('Supabase RPC ' + name + ' 失败 (HTTP ' + response.status + ')');
       }
       return await response.json() as T;

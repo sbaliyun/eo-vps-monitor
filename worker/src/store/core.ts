@@ -71,7 +71,7 @@ export async function mutateCore<T>(
   return result;
 }
 
-export function adminSettingsOf(core: CoreDoc): Record<string, string> {
+export function adminSettingsOf(core: Pick<CoreDoc, 'settings'>): Record<string, string> {
   return buildAdminSettings(core.settings);
 }
 

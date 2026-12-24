@@ -54,6 +54,16 @@ test('ESA usage estimate covers function requests, KV reads/writes and KV storag
   assert.equal(derived.estimate.monitor_reports_per_day, 36000);
 });
 
+test('idle requests use inline policy by default and show separate legacy cost', () => {
+  const { estimate, sampleIntervalSec, idleUploadIntervalSec } = derivedCapacity({ clients: 28 }, { capacity_daily_view_minutes: '0' });
+  assert.equal(sampleIntervalSec, 10);
+  assert.equal(idleUploadIntervalSec, 180);
+  assert.equal(estimate.estimated_function_requests_per_day * 30, 403200);
+  assert.equal(estimate.agent_policy_requests_per_day, 0);
+  assert.equal(estimate.legacy_agent_policy_requests_per_day * 30, 403200);
+  assert.equal(estimate.estimated_function_requests_peak_per_day, (28 + 1) * 8640);
+});
+
 test('ESA usage estimate grows with viewing time', () => {
   const idle = derivedCapacity(capacityInput());
   const watched = derivedCapacity(capacityInput(), { ...capacitySettings, capacity_daily_view_minutes: '600' });
