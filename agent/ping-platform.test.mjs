@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const agent = join(repo, 'agent');
-const cachedGo = 'C:/Users/Administrator/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.8.windows-amd64/bin/go.exe';
+const cachedGo = 'C:/Users/Administrator/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.12.windows-amd64/bin/go.exe';
 const go = existsSync(cachedGo) ? cachedGo : 'go';
 
 test('R-A08 real ICMP execution uses each platform and family command contract', t => {
