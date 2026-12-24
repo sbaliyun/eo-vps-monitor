@@ -86,7 +86,8 @@ export class EdgeOneKvDriver implements KvDriver {
 
   async put(key: string, value: string): Promise<void> {
     if (typeof value !== 'string') throw new TypeError('KV value must be a string');
-    if (encoder.encode(value).byteLength > MAX_VALUE_BYTES) {
+    // 每个 UTF-16 码元至多对应 3 个 UTF-8 字节。小文档无需为检查大小额外分配缓冲区。
+    if (value.length * 3 > MAX_VALUE_BYTES && encoder.encode(value).byteLength > MAX_VALUE_BYTES) {
       throw Object.assign(new Error('KV value exceeds the 900 KiB application limit'), { status: 413 });
     }
     await this.binding.put(edgeOneKvKey(key), value);
@@ -286,9 +287,10 @@ export class KvSession {
       return raw ? safeParse<T>(raw) : null;
     }
     const localEntry = driverCache(this.driver).get(key);
-    const local = localEntry?.value ? safeParse<T>(localEntry.value) : null;
     this.spend('get', key);
     const raw = await this.driver.get(key);
+    // 两份序列化内容相同时只解析远端副本。不同则仍按版本号选取最新文档。
+    const local = localEntry?.value && localEntry.value !== raw ? safeParse<T>(localEntry.value) : null;
     const remote = raw ? safeParse<T>(raw) : null;
     const pick = (local && (!remote || Number(local._rev || 0) > Number(remote._rev || 0))) ? local : remote;
     const pickedRaw = pick === local && localEntry ? localEntry.value : raw;

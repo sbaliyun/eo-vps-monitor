@@ -90,6 +90,21 @@ test('module cache and revision preference stay inside the driver namespace', as
   assert.equal(empty.reads, 1);
 });
 
+test('fresh reads parse identical copies once and still prefer the highest revision', async t => {
+  const driver = new MemoryKvDriver({ node: '{"_rev":2,"samples":[20]}' });
+  const first = await new KvSession(driver).getFreshJson('node');
+  first.samples.push(30);
+  const parse = t.mock.method(JSON, 'parse');
+  const next = await new KvSession(driver).getFreshJson('node');
+  assert.equal(parse.mock.callCount(), 1);
+  assert.deepEqual(next.samples, [20]);
+  assert.equal(driver.reads, 2, 'Must still check the remote copy');
+  driver.data.set('node', '{"_rev":1,"samples":[10]}');
+  assert.equal((await new KvSession(driver).getFreshJson('node'))._rev, 2);
+  driver.data.set('node', '{"_rev":3,"samples":[30]}');
+  assert.equal((await new KvSession(driver).getFreshJson('node'))._rev, 3);
+});
+
 test('request services reuse each binding driver and isolate concurrent bindings', async () => {
   resetKvModuleCacheForTests();
   const a = binding();

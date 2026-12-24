@@ -78,8 +78,29 @@ async function eoHarness(settings = {}) {
   // A distinct binding identity isolates the reader's module cache. Its values
   // represent another edge's provider cache, unchanged while uploads continue.
   const staleReader = () => binding(new Map(kv.data));
-  return { client, entry, report, policy, live, staleReader };
+  const bootstrap = () => call('GET', '/api/public/bootstrap?viewer=active');
+  return { client, entry, report, policy, live, staleReader, bootstrap };
 }
+
+test('EO bootstrap refreshes never start or extend live mode, including old browser bundles', async t => {
+  const clock = clockFor(t);
+  const h = await eoHarness();
+  const start = clock.now;
+  await h.bootstrap();
+  assert.equal((await h.policy()).mode, 'idle');
+  await h.live(undefined, true);
+  const active = await h.policy();
+  assert.equal(active.mode, 'active');
+  assert.equal(active.sample_interval_sec, active.report_interval_sec);
+  assert.equal(active.report_now, false, 'The HTTP reporter already sends in the same cycle');
+  for (const delta of [60_000, 120_000, 180_000]) {
+    clock.set(start + delta);
+    await h.bootstrap();
+    assert.equal((await h.policy()).mode, delta < 120_000 ? 'active' : 'idle');
+  }
+  await h.live(undefined, true);
+  assert.equal((await h.policy()).mode, 'active', 'Real activity can still wake up the Agent');
+});
 
 for (const interval of [1, 3, 5]) {
   test(`real EO entry keeps ${interval}s reports online through a 35s old remote KV cache`, async t => {

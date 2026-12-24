@@ -36,9 +36,10 @@ function visibleClient(core: CoreDoc, uuid: string, includeHidden: boolean): boo
 }
 
 /** 访客在看实时数据（前端在活跃窗口内带 viewer=active）时，让 Agent 切到高频上报，并顺带执行维护。 */
-async function afterLiveRead(c: AppContext, core: CoreDoc): Promise<void> {
+async function afterLiveRead(c: AppContext, core: CoreDoc, source: 'bootstrap' | 'live'): Promise<void> {
   const app = services(c);
-  if (c.req.query('viewer') === 'active') {
+  // 旧前端每分钟刷新 bootstrap 也会带 viewer=active，不能让它持续唤醒全部节点。
+  if (source === 'live' && c.req.query('viewer') === 'active') {
     try {
       await markViewerActive(app, viewerTtlMs(adminSettingsOf(core)));
     } catch (error) {
@@ -71,7 +72,7 @@ publicRoutes.get('/public/bootstrap', async (c) => {
     snapshot_at: now,
     server_time: now,
   });
-  await afterLiveRead(c, core);
+  await afterLiveRead(c, core, 'bootstrap');
   return response;
 });
 
@@ -97,7 +98,7 @@ async function liveResponse(c: AppContext): Promise<Response> {
   const core = await readCore(app);
   const entries = await readLiveEntries(app, core);
   const snapshot = buildLiveSnapshot(core, entries, includeHidden, app.now());
-  await afterLiveRead(c, core);
+  await afterLiveRead(c, core, 'live');
   return noStoreJson(snapshot);
 }
 

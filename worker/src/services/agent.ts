@@ -163,6 +163,7 @@ export async function buildAgentPolicy(app: AppServices, core: CoreDoc, client: 
   }
   const sampleIntervalSec = active ? activeIntervalSec : Math.min(idleIntervalSec, 60);
   const reportIntervalSec = active ? activeIntervalSec : idleIntervalSec;
+  const edgeOne = app.env.EDGEONE === true || app.env.EDGEONE === 'true';
   const trafficResetDay = Number(client.traffic_reset_day);
   return {
     type: 'policy',
@@ -201,7 +202,8 @@ export async function buildAgentPolicy(app: AppServices, core: CoreDoc, client: 
       timeout_sec: monitor.timeout_sec,
       interval_sec: Math.max(SSL_PROBE_INTERVAL_SEC, monitor.interval_sec),
     }))),
-    report_now: active,
+    // EO HTTP Agent 在采样、上传间隔相等时本轮就会发送，额外强制上报会发两次。
+    report_now: active && (!edgeOne || reportIntervalSec > sampleIntervalSec),
     viewer_count: active ? 1 : 0,
     viewer_ttl_sec: viewerTtlSec,
     policy_ttl_sec: 30,
