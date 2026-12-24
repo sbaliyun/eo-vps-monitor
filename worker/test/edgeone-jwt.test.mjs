@@ -133,9 +133,10 @@ test('HMAC JWTs interoperate with existing tokens when the EO runtime rejects ob
 
 test('the adapter preserves non-HMAC algorithms and the original sign/verify calls', async () => {
   const original = await readFile(join(root, 'node_modules/hono/dist/utils/jwt/jws.js'), 'utf8');
-  const patched = patchHonoJws(original, { name: 'hono', version: '4.13.7' });
+  const patched = patchHonoJws(original, { name: 'hono', version: '4.13.28' });
   assert.equal(patched.slice(0, patched.indexOf('function getKeyAlgorithm')), original.slice(0, original.indexOf('function getKeyAlgorithm')));
-  const untouched = source => source.slice(source.indexOf('    case "RS256":'), source.indexOf('function isCryptoKey'));
+  const untouched = source => source.slice(source.indexOf('case "RS256":'), source.indexOf('function isCryptoKey'));
+  assert.ok(untouched(original).includes('case "RS256":'));
   assert.equal(untouched(patched), untouched(original));
 });
 
@@ -175,7 +176,7 @@ test('candidate retains the application session kind, purpose and version checks
 
 test('candidate preserves CryptoKey object handling when the constructor is available', async () => {
   const source = await readFile(join(root, 'node_modules/hono/dist/utils/jwt/jws.js'), 'utf8');
-  const patched = patchHonoJws(source, { name: 'hono', version: '4.13.7' });
+  const patched = patchHonoJws(source, { name: 'hono', version: '4.13.28' });
   assert.ok(patched.includes('return key instanceof crypto.webcrypto.CryptoKey;'));
   assert.ok(patched.includes('return key instanceof CryptoKey;'));
   const key = await webcrypto.subtle.importKey('raw', new TextEncoder().encode(env.JWT_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
@@ -194,7 +195,7 @@ test('the plugin fails the build when the pinned package version or source chang
   const original = await readFile(join(root, 'node_modules/hono/dist/utils/jwt/jws.js'), 'utf8');
   for (const [name, version, source] of [
     ['version', '4.13.8', original],
-    ['source', '4.13.7', original.replace('function isCryptoKey(key)', 'function renamedCryptoKey(key)')],
+    ['source', '4.13.28', original.replace('function isCryptoKey(key)', 'function renamedCryptoKey(key)')],
   ]) {
     const fixture = join(temporary, name, 'node_modules/hono');
     const entry = join(fixture, 'dist/utils/jwt/jws.js');
@@ -203,7 +204,7 @@ test('the plugin fails the build when the pinned package version or source chang
     await writeFile(entry, source);
     await assert.rejects(
       () => build({ entryPoints: [entry], bundle: true, write: false, plugins: [honoCryptoKeyCompatibilityPlugin()], logLevel: 'silent' }),
-      name === 'version' ? /requires hono@4\.13\.7/ : /isCryptoKey source changed/,
+      name === 'version' ? /requires hono@4\.13\.28/ : /isCryptoKey source changed/,
     );
   }
 });
@@ -221,8 +222,8 @@ test('the plugin fails the build with a clear diagnostic if any HMAC branch chan
     const fixture = join(temporary, `hmac-${digest}`, 'node_modules/hono');
     const entry = join(fixture, 'dist/utils/jwt/jws.js');
     await mkdir(dirname(entry), { recursive: true });
-    await writeFile(join(fixture, 'package.json'), JSON.stringify({ name: 'hono', version: '4.13.7' }));
-    await writeFile(entry, original.replace(`          name: "SHA-${digest}"`, `          name: "SHA-${digest}-changed"`));
+    await writeFile(join(fixture, 'package.json'), JSON.stringify({ name: 'hono', version: '4.13.28' }));
+    await writeFile(entry, original.replace(`hash: { name: "SHA-${digest}"`, `hash: { name: "SHA-${digest}-changed"`));
     await assert.rejects(
       () => build({ entryPoints: [entry], bundle: true, write: false, plugins: [honoCryptoKeyCompatibilityPlugin()], logLevel: 'silent' }),
       /Hono HMAC algorithm source changed/,

@@ -1,53 +1,34 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
-const EXPECTED_HONO_VERSION = '4.13.7';
+const EXPECTED_HONO_VERSION = '4.13.28';
 const EXPECTED_IS_CRYPTO_KEY = `function isCryptoKey(key) {
-  const runtime = getRuntimeKey();
-  if (runtime === "node" && !!crypto.webcrypto) {
-    return key instanceof crypto.webcrypto.CryptoKey;
-  }
-  return key instanceof CryptoKey;
+\tif (getRuntimeKey() === "node" && !!crypto.webcrypto) return key instanceof crypto.webcrypto.CryptoKey;
+\treturn key instanceof CryptoKey;
 }`;
-const COMPATIBLE_IS_CRYPTO_KEY = `function isCryptoKey(key) {
-  // Primitive JWT secrets cannot be CryptoKey instances. EdgeOne may omit
-  // the global CryptoKey constructor while still providing crypto.subtle.
-  if (key === null || (typeof key !== "object" && typeof key !== "function")) {
-    return false;
-  }
-  const runtime = getRuntimeKey();
-  if (runtime === "node" && !!crypto.webcrypto) {
-    return key instanceof crypto.webcrypto.CryptoKey;
-  }
-  return key instanceof CryptoKey;
-}`;
+const COMPATIBLE_IS_CRYPTO_KEY = EXPECTED_IS_CRYPTO_KEY.replace(
+  'function isCryptoKey(key) {',
+  `function isCryptoKey(key) {
+  // EdgeOne may omit the global constructor even when crypto.subtle exists.
+  if (key === null || (typeof key !== "object" && typeof key !== "function")) return false;`,
+);
 const EXPECTED_HMAC_ALGORITHMS = `function getKeyAlgorithm(name) {
-  switch (name) {
-    case "HS256":
-      return {
-        name: "HMAC",
-        hash: {
-          name: "SHA-256"
-        }
-      };
-    case "HS384":
-      return {
-        name: "HMAC",
-        hash: {
-          name: "SHA-384"
-        }
-      };
-    case "HS512":
-      return {
-        name: "HMAC",
-        hash: {
-          name: "SHA-512"
-        }
-      };`;
-// EO accepts SHA identifiers as strings but rejects the equivalent nested
-// object during HMAC key import. Keep Hono's signing/verification algorithms.
+\tswitch (name) {
+\t\tcase "HS256": return {
+\t\t\tname: "HMAC",
+\t\t\thash: { name: "SHA-256" }
+\t\t};
+\t\tcase "HS384": return {
+\t\t\tname: "HMAC",
+\t\t\thash: { name: "SHA-384" }
+\t\t};
+\t\tcase "HS512": return {
+\t\t\tname: "HMAC",
+\t\t\thash: { name: "SHA-512" }
+\t\t};`;
+// Keep Hono's algorithms and only adjust the EO runtime's hash parameter shape.
 const COMPATIBLE_HMAC_ALGORITHMS = EXPECTED_HMAC_ALGORITHMS.replace(
-  /hash: \{\n          name: "(SHA-(?:256|384|512))"\n        \}/g,
+  /hash: \{ name: "(SHA-(?:256|384|512))" \}/g,
   'hash: "$1"',
 );
 

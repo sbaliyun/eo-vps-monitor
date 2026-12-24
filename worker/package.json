@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "fflate": "^0.8.3",
-    "hono": "^4.13.7",
+    "hono": "4.13.28",
     "jose": "^5.0.0"
   },
   "devDependencies": {
