@@ -50,9 +50,11 @@ test('only a missing RPC permits fallback to legacy credential checks', async t 
     docs.set(args.p_key, args.p_value);
     return Response.json(true);
   });
-  const report = sampleReport();
+  const report = sampleReport({ inline_policy: true });
   assert.equal((await request({ report })).success, true);
+  assert.equal(JSON.parse(docs.get(key('lv_a'))).inline_policy, false);
   assert.equal((await request({ report, inline: true })).policy.report_interval_sec, 180);
+  assert.equal(JSON.parse(docs.get(key('lv_a'))).inline_policy, true);
   const n = calls.length;
   reply = () => Response.json(null);
   await request({ report, status: 401 });
@@ -121,10 +123,12 @@ test('private Agent projection preserves probe routing, heartbeat metadata and l
   assert.deepEqual(first.policy.website_probe_tasks.map(t => [t.id, t.method]), [[1, 'GET'], [2, 'GET'], [3, 'HEAD'], [4, 'HEAD']]);
   assert.ok(calls.some(c => c.args.p_keys?.includes(key('maint'))), 'inline must still trigger maintenance');
   assert.equal(get('lv_a').m.os, 'test');
+  assert.equal(get('lv_a').inline_policy, true);
   assert.equal(get('lv_a').h, 42);
   const standalone = await request();
   assert.deepEqual({ ...standalone, timestamp: 0 }, { ...first.policy, timestamp: 0 });
   const legacy = await request({ report });
+  assert.equal(get('lv_a').inline_policy, false);
   assert.deepEqual(legacy, { success: true, persisted: false, accepted: 1 });
   cfg.settings.ssl_probe_client = 'off';
   cfg.clients[1].sort_order = 1;

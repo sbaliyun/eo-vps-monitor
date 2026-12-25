@@ -75,7 +75,7 @@ agentRoutes.post('/report', async (c) => {
   const items = extractReportItems(parsed.body);
   if (items.length === 0) return c.json({ error: '上报数据不能为空' }, 400);
   try {
-    const ingest = await ingestReports(app, core, client, items, clientIp(c, ''));
+    const ingest = await ingestReports(app, core, client, items, clientIp(c, ''), inline);
     // Older agents have a 4 KiB ACK limit. Only negotiate inline policies
     // explicitly, and never turn an accepted batch into a failed upload.
     let policy;

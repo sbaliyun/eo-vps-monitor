@@ -498,6 +498,7 @@ export async function ingestReports(
   client: AgentClient,
   rawReports: Record<string, unknown>[],
   sourceIp: string,
+  inlinePolicy: boolean,
 ): Promise<IngestResult> {
   const now = app.now();
   const settings = adminSettingsOf(core);
@@ -531,6 +532,7 @@ export async function ingestReports(
       r: compactLiveReport(latest),
       m: merged.meta,
       h: writeHistory ? now : previousHistoryAt,
+      ...(app.env.MONITOR_BACKEND === 'supabase' ? { inline_policy: inlinePolicy } : {}),
     };
   };
   if (core.snapshot?.heartbeat) {

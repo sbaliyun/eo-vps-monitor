@@ -6274,8 +6274,36 @@ html[data-monitor-theme='aurora'] .nav-logo-mark {
 
 
 .capacity-resources { min-width: 0; margin: 16px 0; }
-.capacity-resource-table { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 12px; }
+.capacity-resource-table { width: 100%; min-width: 0; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
 .capacity-resource-table th, .capacity-resource-table td { padding: 8px; border-bottom: 1px solid var(--gray-5); text-align: left; vertical-align: top; }
 .capacity-resource-table details { font-weight: normal; max-width: 240px; }
 .capacity-resource-table summary { cursor: pointer; color: var(--gray-11); }
 .capacity-resource-table ul { margin: 4px 0; padding-left: 16px; }
+
+/* General settings can be a half-width panel or a full-width mobile section. */
+.general-settings-calculated-panel { container-type: inline-size; }
+.capacity-summary { align-items: stretch; }
+.capacity-summary .quota-estimate-card { grid-template-rows: auto 1fr auto auto; gap: 7px; }
+.capacity-stat {
+  font-size: clamp(16px, 3.2cqi, 22px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.capacity-summary .quota-estimate-track { position: relative; height: 6px; }
+.capacity-summary .quota-estimate-fill { min-width: 0; }
+.capacity-possible { position: absolute; inset: 0 auto 0 0; opacity: 0.35; }
+.capacity-cleanup {
+  margin-top: 12px;
+  padding: 10px 0;
+  border-block: 1px solid var(--monitor-border);
+}
+.capacity-reference { margin-top: 10px; color: var(--gray-11); font-size: 12px; line-height: 1.6; }
+.capacity-reference summary { cursor: pointer; }
+.capacity-reference p, .capacity-resource-table details p { margin: 4px 0; }
+.capacity-resource-table .rt-Badge { white-space: normal; }
+.capacity-resource-table td { font-variant-numeric: tabular-nums; }
+@container (max-width: 540px) {
+  .capacity-summary { grid-template-columns: minmax(0, 1fr); }
+  .capacity-resource-table th, .capacity-resource-table td { padding: 7px 3px; font-size: 11px; }
+}

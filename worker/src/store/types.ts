@@ -153,6 +153,8 @@ export interface LiveEntry {
   m: AgentMeta;
   /** 最近一次写入节点历史的时间（毫秒），用于判断下一次是否需要写历史。 */
   h?: number;
+  /** Supabase 上最近一次 HTTP 上报是否请求随响应下发策略。无标记表示尚未观测。 */
+  inline_policy?: boolean;
 }
 
 export interface LiveShardDoc {

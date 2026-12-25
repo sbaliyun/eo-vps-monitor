@@ -39,6 +39,7 @@ import { readLiveEntries } from '../store/live';
 import { readWebsites, runtimeFor, toWebsiteMonitor } from '../store/websites';
 import { readAlerts } from '../store/alerts';
 import { pruneAuditLogs } from '../store/audit';
+import { readSupabaseCapacity, type SupabaseCapacity } from '../services/capacity';
 import { maybeRunMaintenance } from '../services/maintenance';
 import { queueAudit, sendNotification } from '../services/notify';
 import { readJsonObject, services, type AppContext, type HonoEnv } from './common';
@@ -147,7 +148,7 @@ systemAdminRoutes.get('/health', async (c) => {
   return c.json({ ok, status: ok ? 'ok' : 'error', checked_at: checkedAt, components: events, cache: 'miss' }, ok ? 200 : 503);
 });
 
-export function buildCapacity(core: CoreDoc) {
+export function buildCapacity(core: CoreDoc, supabase?: SupabaseCapacity) {
   const settings = adminSettingsOf(core);
   const clientCount = core.clients.length;
   const pingAssignments = core.ping_tasks.reduce((sum, task) => sum + (task.all_clients ? clientCount : task.clients.length), 0);
@@ -155,6 +156,9 @@ export function buildCapacity(core: CoreDoc) {
     .filter(monitor => monitor.enabled && monitor.method !== 'TCP' && (monitor.agent_probe_mode === 'off' || monitor.agent_probe_status_enabled))
     .reduce((sum, monitor) => sum + 86_400 / Math.max(60, monitor.interval_sec), 0);
   const input = {
+    backend: supabase ? 'supabase' : 'kv',
+    recordEnabled: settings.record_enabled !== 'false',
+    policyClients: supabase?.policy_clients,
     clientCount,
     pingTasksPerClient: clientCount > 0 ? pingAssignments / clientCount : 0,
     websiteMonitorCount: core.websites.length,
@@ -165,27 +169,40 @@ export function buildCapacity(core: CoreDoc) {
     recordIntervalSec: Number(settings.record_persist_interval_sec || 120),
     pingIntervalSec: Number(settings.ping_record_persist_interval_sec || 120),
     retentionHours: Number(settings.record_preserve_time || 72),
-  };
+  } as const;
   return {
     platform: 'edgeone',
+    backend: input.backend,
     clients: clientCount,
     gpu_clients: 0,
     ping_tasks: core.ping_tasks.map(task => ({ id: task.id, name: task.name, target_client_count: task.all_clients ? clientCount : task.clients.length })),
     website_monitors: core.websites.length,
+    website_edge_checks_per_day: input.websiteEdgeChecksPerDay,
     capacity_daily_view_minutes: Number(settings.capacity_daily_view_minutes || 60),
     record_persist_interval_sec: input.recordIntervalSec,
     ping_record_persist_interval_sec: input.pingIntervalSec,
     live_poll_active_interval_sec: input.activeIntervalSec,
     live_poll_idle_interval_sec: input.idleIntervalSec,
-    history_total_bytes: estimateKvStorageBytes(input),
     ...buildResourceEstimates(input),
-    quota_reference: buildQuotaReference(),
+    ...(supabase ? {
+      policy_clients: supabase.policy_clients,
+      supabase_usage: supabase.supabase_usage,
+      sources: {
+        edgeone_limits: buildQuotaReference().sources.edgeone_limits,
+        supabase_database: 'https://supabase.com/docs/guides/platform/database-size',
+      },
+    } : {
+      history_total_bytes: estimateKvStorageBytes(input),
+      quota_reference: buildQuotaReference(),
+    }),
   };
 }
 
 systemAdminRoutes.get('/capacity', async (c) => {
-  const core = await readCore(services(c));
-  return c.json(buildCapacity(core));
+  const app = services(c);
+  const core = await readCore(app);
+  const supabase = app.env.MONITOR_BACKEND === 'supabase' ? await readSupabaseCapacity(app, core) : undefined;
+  return c.json(buildCapacity(core, supabase));
 });
 
 // ============ 维护 ============

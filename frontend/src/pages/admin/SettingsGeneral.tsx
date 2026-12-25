@@ -10,16 +10,18 @@ import { SettingCard, SettingInput, SettingToggle } from '../../components/admin
 import { getChangedSettings, type SettingsMap } from '../../utils/settingsDiff';
 import { notifyPublicDataUpdated } from '../../utils/publicDataEvents';
 import type { SettingsLayoutOutletContext } from './SettingsLayout';
-import { buildResourceEstimates, type ResourceEstimate } from '../../../../worker/src/utils/capacity-estimate';
-import CapacityResources from '../../components/admin/CapacityResources';
+import { buildResourceEstimates, type PolicyClients, type SupabaseUsage } from '../../../../worker/src/utils/capacity-estimate';
+import CapacityResources, { SupabaseUsageSummary } from '../../components/admin/CapacityResources';
 
 interface CapacityEstimate {
-  clients?: number;
+  backend: 'kv' | 'supabase';
+  clients: number;
+  policy_clients?: PolicyClients;
+  supabase_usage?: SupabaseUsage;
+  website_edge_checks_per_day?: number;
   website_monitors?: number;
   capacity_daily_view_minutes?: number;
   ping_tasks?: Array<{ id: number; name?: string; target_client_count?: number }>;
-  estimated_storage_bytes?: number;
-  resource_estimates?: ResourceEstimate[];
 }
 
 const DEFAULT_RETENTION_HOURS = 72;
@@ -99,6 +101,7 @@ export default function SettingsGeneral() {
   const [settings, setSettings] = useState<SettingsMap>(() => normalizeGeneralSettings(settingsCache.general || {}));
   const [originalSettings, setOriginalSettings] = useState<SettingsMap>(() => settingsCache.general || {});
   const [capacity, setCapacity] = useState<CapacityEstimate | null>(null);
+  const [capacityLoading, setCapacityLoading] = useState(true);
   const [loading, setLoading] = useState(!settingsCache.general);
   const [settingsReady, setSettingsReady] = useState(Boolean(settingsCache.general));
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -109,16 +112,20 @@ export default function SettingsGeneral() {
   const [explainDialog, setExplainDialog] = useState<'cleanup' | 'refresh' | null>(null);
   const [cronUrl, setCronUrl] = useState('');
 
-  const refreshCapacity = useCallback(async (forceCounts = false) => {
-    const path = forceCounts ? '/admin/capacity?refresh_counts=true' : '/admin/capacity';
+  const refreshCapacity = useCallback(async () => {
+    setCapacityLoading(true);
     try {
-      const capacityData = await apiFetch(path);
-      if (capacityData && typeof capacityData === 'object') {
-        setCapacity(capacityData as CapacityEstimate);
-        return true;
+      const data = await apiFetch('/admin/capacity');
+      if (!Number.isSafeInteger(data?.clients) || data.clients < 0 ||
+          (data.backend !== 'kv' && data.backend !== 'supabase')) {
+        throw new Error('容量接口缺少后端信息');
       }
-    } catch {}
-    return false;
+      setCapacity(data);
+    } catch {
+      setCapacity(null);
+    } finally {
+      setCapacityLoading(false);
+    }
   }, [apiFetch]);
 
   useEffect(() => {
@@ -139,13 +146,7 @@ export default function SettingsGeneral() {
     return () => { cancelled = true; };
   }, [loadSettingsScope, reloadKey]);
 
-  useEffect(() => {
-    apiFetch('/admin/capacity')
-      .then((capacityData) => {
-        if (capacityData && typeof capacityData === 'object') setCapacity(capacityData as CapacityEstimate);
-      })
-      .catch(() => {});
-  }, [apiFetch]);
+  useEffect(() => { void refreshCapacity(); }, [refreshCapacity]);
 
   const updateSetting = (key: string, value: string) => {
     setSettings((prev) => ({ ...prev, [key]: value }));
@@ -174,16 +175,19 @@ export default function SettingsGeneral() {
     const pingRecordPersistIntervalSec = clampInteger(settings.ping_record_persist_interval_sec, DEFAULT_PING_RECORD_PERSIST_SEC, 60, 3600);
     const dailyViewMinutes = clampInteger(
       settings.capacity_daily_view_minutes,
-      Number(capacity?.capacity_daily_view_minutes || DEFAULT_DAILY_VIEW_MINUTES),
+      Number(capacity?.capacity_daily_view_minutes ?? DEFAULT_DAILY_VIEW_MINUTES),
       0,
       1440,
     );
     const pingAssignments = (capacity?.ping_tasks || []).reduce((sum, task) => sum + Math.max(0, Number(task.target_client_count || 0)), 0);
     const estimate = buildResourceEstimates({
+      backend: capacity?.backend,
+      policyClients: capacity?.policy_clients,
+      recordEnabled: settings.record_enabled !== 'false',
       clientCount: clients,
       pingTasksPerClient: clients > 0 ? pingAssignments / clients : 0,
       websiteMonitorCount: Math.max(0, Number(capacity?.website_monitors || 0)),
-      websiteEdgeChecksPerDay: 0,
+      websiteEdgeChecksPerDay: capacity?.website_edge_checks_per_day ?? 0,
       activeSecondsPerDay: dailyViewMinutes * 60,
       activeIntervalSec: sampleIntervalSec,
       idleIntervalSec: idleUploadIntervalSec,
@@ -311,13 +315,13 @@ export default function SettingsGeneral() {
   return (
     <Flex direction="column" gap="4">
       {loadFailure}
-      <SettingCard title="采集与记录策略" description="统一设置 Agent 采集、历史记录与 EdgeOne 用量估算" defaultOpen>
+      <SettingCard title="采集与记录策略" description="调整采集和历史记录策略，预览函数调用与存储用量" defaultOpen>
         <div className="general-settings-workspace">
           <section className="general-settings-manual-panel" aria-labelledby="general-settings-manual-title">
             <Flex align="center" justify="between" gap="2" wrap="wrap" className="general-settings-section-heading">
               <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
                 <Text id="general-settings-manual-title" size="2" weight="bold">手动设置</Text>
-                <Text size="1" color="gray">这些输入会即时驱动右侧用量估算，保存后 Agent 在下一次拉取策略时生效。</Text>
+                <Text size="1" color="gray">修改后即时更新预估值，保存后 Agent 在下次收到策略时生效。</Text>
               </Flex>
               <Badge variant="soft" color="blue">可编辑</Badge>
             </Flex>
@@ -333,7 +337,7 @@ export default function SettingsGeneral() {
               </div>
               <SettingInput
                 label="历史保留时长（小时）"
-                description="节点历史按该时长滚动保留（最近 4 小时为原始精度，更早的按 10 分钟聚合）。上限 72 小时"
+                description="10 分钟聚合数据按此时长保留，最长 72 小时。节点和 Ping 明细独立保留 4 小时"
                 value={getSettingValue(settings, 'record_preserve_time', getSettingValue(settings, 'ping_record_preserve_time', String(DEFAULT_RETENTION_HOURS)))}
                 onChange={updateRetentionHours}
                 type="number"
@@ -342,7 +346,7 @@ export default function SettingsGeneral() {
               />
               <SettingInput
                 label="每日预计观看时长（分钟）"
-                description="仅用于右侧用量估算，不影响实际行为"
+                description="仅用于估算用量，不改变实际采集策略"
                 value={getSettingValue(settings, 'capacity_daily_view_minutes', String(DEFAULT_DAILY_VIEW_MINUTES))}
                 onChange={(value) => updateSetting('capacity_daily_view_minutes', value)}
                 type="number"
@@ -408,82 +412,106 @@ export default function SettingsGeneral() {
 
           <section className="general-settings-calculated-panel" aria-labelledby="general-settings-calculated-title">
             <Box className="quota-estimate-panel quota-estimate-panel-embedded">
-              <Flex align="start" justify="between" gap="3" wrap="wrap" mb="3">
-                <Flex direction="column" gap="1" style={{ minWidth: 0, flex: '1 1 360px' }}>
-                  <Flex align="center" gap="2">
-                    <Gauge size={16} />
-                    <Text id="general-settings-calculated-title" size="2" weight="bold">EdgeOne 用量估算</Text>
-                  </Flex>
-                  <Text size="1" color="gray" className="quota-reference-line">
-                    函数请求按全部 Agent 随上报接收策略估算。旧版额外请求按全部节点单独拉取策略估算。KV 用量仅适用于原生 KV 模式。
-                  </Text>
+              <Flex align="center" justify="between" gap="2" wrap="wrap" mb="3">
+                <Flex align="center" gap="2" wrap="wrap">
+                  <Gauge size={16} />
+                  <Text id="general-settings-calculated-title" size="2" weight="bold">资源用量</Text>
+                  {capacity && <Badge color="gray">{capacity.clients} 个节点</Badge>}
                 </Flex>
-                <Flex align="center" gap="2" wrap="wrap" className="quota-estimate-actions">
+                <Button size="1" variant="soft" onClick={() => void refreshCapacity()} disabled={capacityLoading}>
+                  <RefreshCw size={13} /> {capacityLoading ? '读取中…' : '刷新用量'}
+                </Button>
+              </Flex>
+              {!capacity ? (
+                <Text as="p" role="status" size="2" color={capacityLoading ? 'gray' : 'orange'}>
+                  {capacityLoading ? '正在读取部署信息…' : '无法读取用量，请刷新重试。仍可编辑采集策略。'}
+                </Text>
+              ) : <>
+                {capacity.backend === 'supabase' ? (
+                  <SupabaseUsageSummary
+                    usage={capacity.supabase_usage}
+                    modes={capacity.policy_clients ?? { inline: 0, separate: 0, unknown: derived.clients }}
+                    requests={derived.estimate.resource_estimates[0]}
+                    retentionHours={derived.retentionHours}
+                    recording={settings.record_enabled !== 'false'}
+                  />
+                ) : 'estimated_kv_writes_per_day' in derived.estimate && <>
+                  <Text as="p" size="1" color="gray" mb="3">
+                    Edge Functions 与 Pages KV 用量按全部节点随上报接收策略估算。旧版额外请求按全部节点单独拉取策略计算。
+                  </Text>
+                  <div className="quota-estimate-bar-grid">
+                    <UsageCard
+                      label="函数请求/天（典型）"
+                      value={formatInteger(derived.estimate.estimated_function_requests_per_day)}
+                      caption={`全天有人观看约 ${formatInteger(derived.estimate.estimated_function_requests_peak_per_day)} 次/天`}
+                      icon={<Server size={15} />}
+                    />
+                    <UsageCard
+                      label="KV 写入/天（典型）"
+                      value={formatInteger(derived.estimate.estimated_kv_writes_per_day)}
+                      caption={`其中历史写入约 ${formatInteger(derived.estimate.estimated_history_writes_per_day)} 次`}
+                      icon={<Database size={15} />}
+                    />
+                    <UsageCard
+                      label="KV 存储（估算）"
+                      value={formatBytes(derived.estimate.estimated_storage_bytes)}
+                      caption={`保留 ${derived.retentionHours} 小时历史`}
+                      icon={<Database size={15} />}
+                    />
+                  </div>
+                  <div className="quota-estimate-metric-grid">
+                    <div className="quota-estimate-metric-column quota-estimate-metric-column-short">
+                      <EstimateMetric label="节点数" value={formatInteger(derived.clients)} density="short" />
+                      <EstimateMetric label="保留时间" value={`${derived.retentionHours} 小时`} density="short" />
+                      <EstimateMetric label="Ping 间隔" value={`${derived.pingRecordPersistIntervalSec} 秒`} density="short" />
+                    </div>
+                    <div className="quota-estimate-metric-column quota-estimate-metric-column-medium">
+                      <EstimateMetric label="每日观看时间" value={`${derived.dailyViewMinutes} 分钟`} tone="blue" />
+                      <EstimateMetric label="Agent 上报/天" value={formatInteger(derived.estimate.monitor_reports_per_day)} tone="green" />
+                      <EstimateMetric label="旧版额外请求/天" value={formatInteger(derived.estimate.legacy_agent_policy_requests_per_day)} tone="green" />
+                    </div>
+                    <div className="quota-estimate-metric-column quota-estimate-metric-column-long">
+                      <EstimateMetric label="KV 读取/天" value={formatInteger(derived.estimate.estimated_kv_reads_per_day)} tone="blue" density="long" />
+                      <EstimateMetric label="历史记录间隔" value={`${derived.recordPersistIntervalSec} 秒`} density="long" />
+                      <EstimateMetric label="无人时上报间隔" value={`${derived.idleUploadIntervalSec} 秒`} density="long" />
+                    </div>
+                  </div>
+                </>}
+                <CapacityResources
+                  resources={derived.estimate.resource_estimates}
+                  dailyViewMinutes={derived.dailyViewMinutes}
+                  supabase={capacity.backend === 'supabase'}
+                />
+              </>}
+              <Flex align="center" justify="between" gap="2" wrap="wrap" mt="3">
+                <Text size="2" weight="bold">维护工具</Text>
+                <Flex align="center" gap="2" wrap="wrap">
                   <Button size="1" variant="soft" onClick={() => setExplainDialog('cleanup')} disabled={cleaning}>
-                    <Database size={13} /> {cleaning ? '清理中…' : '维护清理'}
+                    <Database size={13} /> {cleaning ? '清理中…' : '清理审计日志'}
                   </Button>
                   <Button size="1" variant="soft" onClick={() => setExplainDialog('refresh')} disabled={refreshingCounts}>
                     <RefreshCw size={13} /> {refreshingCounts ? '执行中…' : '立即执行维护'}
                   </Button>
                 </Flex>
               </Flex>
-              <div className="quota-estimate-bar-grid">
-                <UsageCard
-                  label="函数请求/天（典型）"
-                  value={formatInteger(derived.estimate.estimated_function_requests_per_day)}
-                  caption={`全天有人观看约 ${formatInteger(derived.estimate.estimated_function_requests_peak_per_day)} 次/天`}
-                  icon={<Server size={15} />}
-                />
-                <UsageCard
-                  label="KV 写入/天（典型）"
-                  value={formatInteger(derived.estimate.estimated_kv_writes_per_day)}
-                  caption={`其中历史写入约 ${formatInteger(derived.estimate.estimated_history_writes_per_day)} 次`}
-                  icon={<Database size={15} />}
-                />
-                <UsageCard
-                  label="KV 存储（估算）"
-                  value={formatBytes(derived.estimate.estimated_storage_bytes)}
-                  caption={`保留 ${derived.retentionHours} 小时历史`}
-                  icon={<Database size={15} />}
-                />
-              </div>
-              <CapacityResources resources={derived.estimate.resource_estimates} dailyViewMinutes={derived.dailyViewMinutes} />
-              <div className="quota-estimate-metric-grid">
-                <div className="quota-estimate-metric-column quota-estimate-metric-column-short">
-                  <EstimateMetric label="节点数" value={formatInteger(derived.clients)} density="short" />
-                  <EstimateMetric label="保留时间" value={`${derived.retentionHours} 小时`} density="short" />
-                  <EstimateMetric label="Ping 间隔" value={`${derived.pingRecordPersistIntervalSec} 秒`} density="short" />
-                </div>
-                <div className="quota-estimate-metric-column quota-estimate-metric-column-medium">
-                  <EstimateMetric label="每日观看时间" value={`${derived.dailyViewMinutes} 分钟`} tone="blue" />
-                  <EstimateMetric label="Agent 上报/天" value={formatInteger(derived.estimate.monitor_reports_per_day)} tone="green" />
-                  <EstimateMetric label="旧版额外请求/天" value={formatInteger(derived.estimate.legacy_agent_policy_requests_per_day)} tone="green" />
-                </div>
-                <div className="quota-estimate-metric-column quota-estimate-metric-column-long">
-                  <EstimateMetric label="KV 读取/天" value={formatInteger(derived.estimate.estimated_kv_reads_per_day)} tone="blue" density="long" />
-                  <EstimateMetric label="历史记录间隔" value={`${derived.recordPersistIntervalSec} 秒`} density="long" />
-                  <EstimateMetric label="无人时上报间隔" value={`${derived.idleUploadIntervalSec} 秒`} density="long" />
-                </div>
-              </div>
-              <Flex direction="column" gap="1" mt="3">
-                <Flex align="center" gap="2"><Clock size={14} /><Text size="2" weight="bold">外部定时触发（可选）</Text></Flex>
-                <Text size="1" color="gray">
-                  本版本的维护任务（离线/到期告警、网站检测）由 Agent 获取策略和访客访问触发。
-                  若所有节点都离线仍需告警，可用任意外部定时服务（如 GitHub Actions、cron-job.org）每 1~5 分钟请求下面的地址：
+              <details className="capacity-reference">
+                <summary><Clock size={12} /> 外部定时触发（可选）</summary>
+                <Text as="p" size="1" color="gray">
+                  节点上报、拉取策略和访客访问可触发告警检查与网站检测。所有节点离线且无人访问时，可通过外部定时服务每 1~5 分钟请求下方地址。地址含密钥，请勿分享。
                 </Text>
                 <Text size="1" style={{ fontFamily: 'var(--font-mono, monospace)', wordBreak: 'break-all' }}>{cronUrl || '（需要配置 JWT_SECRET 或 CRON_SECRET）'}</Text>
-              </Flex>
+              </details>
             </Box>
           </section>
         </div>
       </SettingCard>
       <Dialog.Root open={explainDialog !== null} onOpenChange={(open) => !open && setExplainDialog(null)}>
         <Dialog.Content style={{ maxWidth: 420 }}>
-          <Dialog.Title>{explainDialog === 'cleanup' ? '维护清理说明' : '立即执行维护说明'}</Dialog.Title>
+          <Dialog.Title>{explainDialog === 'cleanup' ? '清理审计日志' : '立即执行维护说明'}</Dialog.Title>
           <Dialog.Description size="2" mb="3">
             {explainDialog === 'cleanup'
-              ? '维护清理会按审计日志保留时长删除过期日志。节点历史本身按保留时长滚动，不需要手动清理。'
-              : '立即运行一轮维护：网站检测、离线与到期告警检查。应用默认以 8 次 KV 操作和 4 次出站请求作为每次请求的保守预算，未完成的部分会在下一轮继续。'}
+              ? '仅删除超过保留时长的审计日志。节点历史由系统自动清理。'
+              : '立即运行一轮网站检测、离线与到期告警检查。未完成的项目会在下一轮继续。'}
           </Dialog.Description>
           <Flex justify="end" gap="2">
             <Button variant="soft" color="gray" onClick={() => setExplainDialog(null)}>取消</Button>
