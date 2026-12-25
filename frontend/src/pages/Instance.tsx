@@ -304,9 +304,9 @@ export default function Instance() {
 
   const gpuChartData = gpuRecords.map((r) => ({
     time: new Date(r.time).getTime(),
-    utilization: r.utilization || 0,
-    memory: r.mem_total > 0 ? Number(((r.mem_used / r.mem_total) * 100).toFixed(1)) : 0,
-    temp: r.temperature || 0,
+    utilization: r.utilization,
+    memory: r.mem_total > 0 ? Number(((r.mem_used / r.mem_total) * 100).toFixed(1)) : null,
+    temp: r.temperature,
   }));
 
   const pingSeriesWithRecords = getPingSeriesWithRecords(pingSeries);
@@ -415,8 +415,12 @@ export default function Instance() {
                     ]}
                   />
                   <Line type="monotone" dataKey="utilization" stroke="var(--accent-9)" dot={false} strokeWidth={2} name="利用率 %" isAnimationActive={false} />
-                  <Line type="monotone" dataKey="memory" stroke="var(--green-9)" dot={false} strokeWidth={2} name="显存 %" isAnimationActive={false} />
-                  <Line type="monotone" dataKey="temp" stroke="var(--red-9)" dot={false} strokeWidth={2} name="温度 °C" isAnimationActive={false} />
+                  {gpuChartData.some(point => point.memory !== null) && (
+                    <Line type="monotone" dataKey="memory" stroke="var(--green-9)" dot={false} strokeWidth={2} name="显存 %" isAnimationActive={false} />
+                  )}
+                  {gpuChartData.some(point => point.temp !== null) && (
+                    <Line type="monotone" dataKey="temp" stroke="var(--red-9)" dot={false} strokeWidth={2} name="温度 °C" isAnimationActive={false} />
+                  )}
                 </LineChart>
               </ResponsiveContainer>
             ) : chartTab === 'network' ? (

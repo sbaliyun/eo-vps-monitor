@@ -27,6 +27,21 @@ test('R-A11 measured zero and signed Celsius remain numeric and separate from GP
   assert.equal(normalizePublicGpuRecord({ time: '2026-09-09T01:00:00Z', temperature: 65, temp: null }).temperature, 65);
 });
 
+test('Apple GPU history keeps idle samples without inventing dedicated memory or temperature', () => {
+  const time = '2026-09-09T01:00:00Z';
+  const apple = { time, device_name: 'Apple M2', mem_total: 0, mem_used: 0, temperature: 0 };
+  const gpuRecords = [
+    { ...apple, utilization: 0 },
+    { ...apple, utilization: 37.5 },
+    { time, utilization: 42, mem_total: 1024, mem_used: 256, temperature: 45 },
+    { time, utilization: 0, mem_total: 1024, mem_used: 0, temperature: 0 },
+  ].map(normalizePublicGpuRecord);
+  const points = productionDeclaration('src/pages/Instance.tsx', 'gpuChartData', { gpuRecords });
+  assert.deepEqual(points.map(p => p.utilization), [0, 37.5, 42, 0]);
+  assert.deepEqual(points.map(p => p.memory), [null, null, 25, 0]);
+  assert.deepEqual(points.map(p => p.temp), [null, null, 45, 0]);
+});
+
 test('R-A11 mixed host temperature history retains null gaps without losing other metrics', () => {
   const temperatures = [10, 12, null, null, 0, -7, null, 25, 30];
   const records = normalizePublicMonitorRecords(temperatures.map((temp, index) => ({

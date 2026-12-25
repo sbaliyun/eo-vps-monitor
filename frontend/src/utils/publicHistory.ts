@@ -25,7 +25,7 @@ export interface PublicGpuRecord {
   utilization: number;
   mem_total: number;
   mem_used: number;
-  temperature: number;
+  temperature: number | null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -133,16 +133,18 @@ export function normalizePublicGpuRecord(payload: unknown): PublicGpuRecord | nu
     utilization: numberField(record, 'utilization'),
     mem_total: numberField(record, 'mem_total'),
     mem_used: numberField(record, 'mem_used'),
-    temperature: numberField(record, 'temperature'),
   };
   if (!allNumbers(values)) return null;
 
+  // Apple Silicon 只上报 GPU 利用率，历史数据用 0 占位未采集的温度。
+  const temperature = typeof record.temperature === 'number' && Number.isFinite(record.temperature) ? record.temperature : null;
+  const appleGpu = typeof record.device_name === 'string' && record.device_name.startsWith('Apple ');
   return {
     time,
     utilization: values.utilization,
     mem_total: values.mem_total,
     mem_used: values.mem_used,
-    temperature: values.temperature,
+    temperature: appleGpu && temperature === 0 ? null : temperature,
   };
 }
 

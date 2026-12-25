@@ -104,6 +104,12 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 
 公开 CF Agent 的基本 HTTP 上报协议可兼容；**SSL 证书探测需要本版本 Agent**，其他来源的旧 Agent 可能没有该功能。安装后的可用性应以节点真实上报为准。
 
+#### Apple 芯片 Mac
+
+使用 `cf-vps-monitor-agent-darwin-arm64` 即可监控 Apple GPU。Agent 从首轮上报开始，通过 macOS 自带的 `ioreg` 读取型号和整颗 GPU 的利用率。系统暂时没有提供计数器时会跳过该次 GPU 历史采样，下一轮自动重试。详情页保留真实的 0% 利用率，隐藏未采集的独立显存和温度曲线。
+
+CI 和正式发布流程都包含这个版本。升级时选用包含此功能的 macOS ARM64 包，无需另打补丁。标准包在无法直接读取 CPU 使用率时通过系统自带的 `iostat` 采样一秒。
+
 #### 已安装的 Linux 节点原地升级
 
 默认目录 `/opt/cf-vps-monitor/<实例 ID>` 下运行中的 systemd 或 OpenRC 服务可使用 `/agent/upgrade-linux.sh`。脚本固定使用 [dev-faf1b4c 预发布版](https://github.com/sbaliyun/eo-vps-monitor/releases/tag/dev-faf1b4c) 的 Linux AMD64/ARM64 程序，下载地址和 SHA256 一起固定，不跟随 latest 或 AGENT_REPOSITORY。原配置、节点 Token、流量状态和服务定义均保留。先在一台机器上以 root 身份运行以下命令，将域名换成自己的面板域名。

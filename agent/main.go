@@ -221,6 +221,7 @@ type Report struct {
 	websiteResultLeases map[int]uint64
 	basicInfoOwner      *reportPreparer
 	basicInfoRevision   uint64
+	sampledGPUName      string
 }
 
 // interfaceCounters 是单个网卡的累计收发字节数。
@@ -446,6 +447,7 @@ type reportPreparer struct {
 	lastNetPerInterface map[string]interfaceCounters
 	lastTimestampMs     int64
 	lastBasicInfoAt     time.Time
+	lastGPUName         string
 	basicInfoMu         sync.Mutex
 	pendingBasicInfo    *BasicInfo
 	basicInfoRevision   uint64
@@ -1798,7 +1800,7 @@ func localIPAddresses() (string, string) {
 	return ipv4, ipv6
 }
 
-func getBasicInfo() BasicInfo {
+func getBasicInfo(sampledGPUName string) BasicInfo {
 	info := BasicInfo{
 		Arch:    runtime.GOARCH,
 		OS:      runtime.GOOS,
@@ -1816,6 +1818,9 @@ func getBasicInfo() BasicInfo {
 			info.OS = linuxOSName("/etc/os-release")
 		}
 		info.Virtualization = detectVirtualization(hostInfo.VirtualizationSystem)
+		if appleSilicon {
+			setAppleHostLabels(&info, hostInfo.PlatformVersion)
+		}
 	}
 	if uptime := nodeMetrics.uptime(); uptime != nil {
 		info.Uptime = *uptime
@@ -1832,6 +1837,12 @@ func getBasicInfo() BasicInfo {
 	}
 	if _, diskTotal := nodeMetrics.diskUsageTotals(mountInclude, mountExclude); diskTotal != nil {
 		info.DiskTotal = *diskTotal
+	}
+
+	// Apple GPU identity and utilization come from the same ioreg snapshot.
+	if appleSilicon {
+		info.GPUName = sampledGPUName
+		return info
 	}
 
 	// GPU detection
@@ -3110,6 +3121,8 @@ func collectReportWithInterval(intervalSec int) Report {
 
 	if percent, err := cpu.Percent(time.Second, false); err == nil && len(percent) > 0 {
 		r.CPU = percent[0]
+	} else if appleSilicon {
+		r.CPU = readAppleCPU()
 	}
 	if memory := readMemorySnapshot(); memory.hasRAM {
 		r.RAM = int64(memory.ramUsed)
@@ -3144,6 +3157,12 @@ func collectReportWithInterval(intervalSec int) Report {
 	r.ProcessCount = processCount()
 	r.Connections, r.ConnectionsUdp = connectionsCount()
 	r.Uptime = nodeMetrics.uptime()
+
+	// Collection runs before basic info, including on the very first report.
+	if appleSilicon {
+		r.collectAppleGPU()
+		return r
+	}
 
 	// GPU details
 	gpuDetailsMu.Lock()
@@ -3285,8 +3304,13 @@ func (p *reportPreparer) attachBasicInfoIfDue(report *Report, now time.Time) {
 	}
 	p.basicInfoMu.Lock()
 	defer p.basicInfoMu.Unlock()
-	if p.lastBasicInfoAt.IsZero() || now.Sub(p.lastBasicInfoAt) >= basicInfoRefreshInterval {
-		info := getBasicInfo()
+	// If the first ioreg read failed, announce the model as soon as it appears.
+	newGPU := report.sampledGPUName != "" && report.sampledGPUName != p.lastGPUName
+	if p.lastBasicInfoAt.IsZero() || newGPU || now.Sub(p.lastBasicInfoAt) >= basicInfoRefreshInterval {
+		if newGPU {
+			p.lastGPUName = report.sampledGPUName
+		}
+		info := getBasicInfo(p.lastGPUName)
 		p.pendingBasicInfo = &info
 		p.basicInfoRevision++
 		p.lastBasicInfoAt = now
