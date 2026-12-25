@@ -103,7 +103,7 @@ export function createApp(): Hono<HonoEnv> {
       : c.redirect(`${RAW_BASE}/${name}`, 302));
   }
 
-  // Release URL and digests are pinned together. Do not rewrite them for forks.
+  // The upgrader resolves this project's latest stable release on the host.
   app.get('/agent/upgrade-linux.sh', () => new Response(linuxUpgrade, { headers: {
     'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
   } }));

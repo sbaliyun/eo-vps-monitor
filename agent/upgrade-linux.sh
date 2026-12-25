@@ -3,7 +3,8 @@
 # Only the binary changes. Never source, copy, print or rewrite the Agent's credentials.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-export PATH
+LC_ALL=C
+export PATH LC_ALL
 umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 check=0
@@ -11,13 +12,12 @@ if [ "${1-}" = --check ]; then check=1; shift; fi
 [ "$#" -le 1 ] || fail 'Usage: sh upgrade-linux.sh [--check] [instance-id]'
 [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] || fail 'Run as root on Linux.'
 case "$(uname -m)" in
-  x86_64|amd64) arch=amd64; expected=eee72cd025e32af339db9acff072465e977475b4669464a9066a43dca23ba7ee ;;
-  aarch64|arm64) arch=arm64; expected=b111faffde8d07f653b90e2f9421916bd55b218fcee9ca2fc577632d7c8bfffe ;;
+  x86_64|amd64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
   *) fail 'Unsupported Linux architecture.' ;;
 esac
-release=dev-faf1b4c
+releases=https://github.com/sbaliyun/eo-vps-monitor/releases
 asset=cf-vps-monitor-agent-linux-$arch
-url=https://github.com/sbaliyun/eo-vps-monitor/releases/download/$release/$asset
 root=/opt/cf-vps-monitor
 if [ "$#" -eq 0 ]; then
   set -- "$root"/*/cf-vps-monitor-agent
@@ -65,10 +65,48 @@ if active "$disk"; then
   running "$disk" || fail "Disk collector does not match: $disk"
   with_disk=1
 fi
-printf 'Service %s, Linux %s, disk collector %s, target %s\n' "$svc" "$arch" "$with_disk" "$release"
 hash() { sha256sum < "$1" | awk '{ print $1 }'; }
 old=$(hash "$bin")
 [ "${#old}" = 64 ] || fail 'Failed to hash the installed executable.'
+
+# Resolve GitHub Latest once, then pin both requests to that exact release.
+# Use the redirect directly, without a JSON parser or GitHub API credentials.
+if command -v curl >/dev/null; then
+  headers=$(curl -q -fsS --proto '=https' --connect-timeout 15 --max-time 45 --retry 2 \
+    -D - -o /dev/null "$releases/latest") || fail 'Cannot resolve the latest GitHub release.'
+  download() {
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 \
+      --max-time 180 --retry 2 -o "$2" "$1"
+  }
+elif command -v wget >/dev/null; then
+  headers=$(wget -S -T 30 -O /dev/null "$releases/latest" 2>&1) || fail 'Cannot resolve the latest GitHub release.'
+  download() { wget -T 60 -O "$2" "$1"; }
+else
+  fail 'Install curl or wget to check for updates.'
+fi
+release=$(printf '%s\n' "$headers" | awk -v prefix="$releases/tag/" '
+  tolower($1) == "location:" {
+    sub(/\r$/, "", $2)
+    if (index($2, prefix) != 1) exit 1
+    tag = substr($2, length(prefix) + 1)
+    gsub(/%2[Bb]/, "+", tag)
+    if (length(tag) > 128 || tag !~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([+][A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)?$/) exit 1
+    print tag
+    exit
+  }
+') || fail 'Unexpected redirect or non-stable release tag.'
+[ -n "$release" ] || fail 'Missing latest release redirect.'
+base=$releases/download/$(printf '%s' "$release" | sed 's/+/%2B/g')
+printf 'Service %s, Linux %s, disk collector %s, target %s\n' "$svc" "$arch" "$with_disk" "$release"
+manifest=$(download "$base/SHA256SUMS" -) || fail 'Cannot download SHA256SUMS. Original unchanged.'
+expected=$(printf '%s\n' "$manifest" | awk -v asset="$asset" '
+  { sub(/\r$/, "") }
+  $2 == asset || $2 == "*" asset {
+    count++
+    if (NF == 2 && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/) digest = tolower($1)
+  }
+  END { if (count != 1 || !digest) exit 1; print digest }
+') || fail "Missing, duplicate or invalid SHA256 for $asset. Original unchanged."
 if [ "$old" = "$expected" ]; then echo 'Already up to date.'; exit 0; fi
 [ "$check" = 0 ] || { echo 'Check passed. No changes.'; exit 0; }
 
@@ -105,14 +143,7 @@ cleanup() {
 mkdir "$stage" || fail "Another upgrade or stale lock: $stage"
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-local_file=$(dirname "$0")/$asset
-if [ -f "$local_file" ]; then
-  cat "$local_file" > "$stage/new"
-elif command -v curl >/dev/null; then
-  curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --retry 2 -o "$stage/new" "$url"
-else
-  wget -T 60 -O "$stage/new" "$url"
-fi
+download "$base/$asset" "$stage/new" || fail 'Cannot download Agent. Original unchanged.'
 [ "$(hash "$stage/new")" = "$expected" ] || fail 'SHA256 mismatch. Original unchanged.'
 chmod 0755 "$stage/new"
 running "$svc" && [ "$(hash "$bin")" = "$old" ] || fail 'Agent changed while preparing update.'

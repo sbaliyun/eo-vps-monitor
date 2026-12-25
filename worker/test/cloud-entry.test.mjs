@@ -50,7 +50,7 @@ test('Git and standalone uploads both expose only Cloud routes, without embedded
   }
 });
 
-test('the Linux upgrade is served verbatim with its pinned release, without database reads', async t => {
+test('the Linux upgrader is served verbatim without repository overrides or database reads', async t => {
   const { calls } = mockProject(t);
   const entry = await load('cloud-functions/agent/[[path]].js');
   const response = await entry.onRequest({

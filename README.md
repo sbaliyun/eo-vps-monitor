@@ -112,7 +112,9 @@ CI 和正式发布流程都包含这个版本。升级时选用包含此功能�
 
 #### 已安装的 Linux 节点原地升级
 
-默认目录 `/opt/cf-vps-monitor/<实例 ID>` 下运行中的 systemd 或 OpenRC 服务可使用 `/agent/upgrade-linux.sh`。脚本固定使用 [dev-faf1b4c 预发布版](https://github.com/sbaliyun/eo-vps-monitor/releases/tag/dev-faf1b4c) 的 Linux AMD64/ARM64 程序，下载地址和 SHA256 一起固定，不跟随 latest 或 AGENT_REPOSITORY。原配置、节点 Token、流量状态和服务定义均保留。先在一台机器上以 root 身份运行以下命令，将域名换成自己的面板域名。
+默认目录 `/opt/cf-vps-monitor/<实例 ID>` 下运行中的 systemd 或 OpenRC 服务可使用 `/agent/upgrade-linux.sh`。每次执行时，脚本都会查询 [本仓库最新正式版](https://github.com/sbaliyun/eo-vps-monitor/releases/latest)，自动选择 Linux AMD64 或 ARM64 程序。只替换可执行文件，保留配置、节点 Token、流量状态和服务定义。以前下载过固定版本脚本的用户需要重新下载一次，之后可重复运行同一份脚本。
+
+在目标机器上以 root 身份执行，将域名换成自己的面板域名。多实例时，在两条 `sh` 命令末尾都指定实例 ID。
 
 ```sh
 curl -fLsS https://monitor.example.com/agent/upgrade-linux.sh -o upgrade-linux.sh &&
@@ -121,7 +123,9 @@ curl -fLsS https://monitor.example.com/agent/upgrade-linux.sh -o upgrade-linux.s
 sh upgrade-linux.sh
 ```
 
-多实例时，两条 sh 命令都在末尾指定实例 ID。预检只核对本机环境，不下载程序。可在脚本同目录放置对应的 Release 二进制文件离线更新。脚本先校验、备份再替换，重启原服务以及正在运行的磁盘采集服务，重启验证失败会尝试恢复旧程序。成功后到后台核对新心跳、客户端版本和「通用设置 → 节点策略」。若旧服务已加载失败需先恢复运行。更新后的安装器可为 CentOS 7 的 systemd 219 生成兼容的启动命令。
+`--check` 核对运行中的服务并联网查询版本和校验清单，不下载程序或重启服务。正式执行会重新解析最新版本，从同一标签下载 `SHA256SUMS` 和程序。脚本需要 curl 或 wget、sha256sum 和 GitHub 网络访问，忽略同目录旧包和 `AGENT_REPOSITORY`。已是目标版本时直接退出。
+
+下载或校验失败时保留原程序。校验通过后先备份再替换，重启原服务及正在运行的磁盘采集服务，重启验证失败会尝试恢复旧程序。成功后到后台核对新心跳、客户端版本和「通用设置 → 节点策略」。若旧服务已加载失败需先恢复运行。更新后的安装器可为 CentOS 7 的 systemd 219 生成兼容的启动命令。
 
 ### 6. 告警的定时触发
 
