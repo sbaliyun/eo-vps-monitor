@@ -284,10 +284,42 @@ systemd_word() {
     END { printf "\"" }'
 }
 
-systemd_exec() {
+# CentOS 7 systemd 219 cannot parse the ":" ExecStart prefix, Type=exec
+# or disable --now. Keep the old command format recognizable on upgrades.
+systemd_legacy() {
+  systemctl --version 2>/dev/null | awk 'NR == 1 { old = ($1 == "systemd" && $2 ~ /^[0-9]+$/ && $2 < 240) } END { exit !old }'
+}
+
+systemd_disable_now() {
+  if systemd_legacy; then
+    run systemctl stop "$1" && run systemctl disable "$1"
+  else
+    run systemctl disable --now "$1"
+  fi
+}
+
+systemd_wrapped_exec() {
   # systemd rejects quotes/backslashes in its executable path after unquoting.
   # Keep that path fixed; sh exec preserves the Agent PID and treats $0 literally.
   printf '%s %s' ":/bin/sh -c 'exec \"\$0\" \"\$@\"'" "$(systemd_word "$1")"
+}
+
+# In the legacy format systemd expands dollars in command arguments.
+# This quoting applies only to ExecStart, never to paths like ReadWritePaths.
+systemd_legacy_word() {
+  systemd_word "$1" | sed 's/\$/$$/g'
+}
+
+systemd_legacy_exec() {
+  case "$1" in
+    *[!a-zA-Z0-9_./-]*)
+      printf '%s %s' "/bin/sh -c 'exec \"\$\$0\" \"\$\$@\"'" "$(systemd_legacy_word "$1")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+systemd_exec() {
+  if systemd_legacy; then systemd_legacy_exec "$1"; else systemd_wrapped_exec "$1"; fi
 }
 
 systemd_env_quote() {
@@ -425,7 +457,8 @@ agent_legacy_owned() (
         agent_config_line "$UNIT_FILE" "EnvironmentFile=$ENV_FILE" "EnvironmentFile=$(systemd_path "$ENV_FILE")" || exit 1
       [ "$(grep -c '^ExecStart=' "$UNIT_FILE")" = 1 ] || exit 1
       grep -Fq -- "ExecStart=$INSTALL_DIR/cf-vps-monitor-agent --interval " "$UNIT_FILE" ||
-        grep -Fq -- "ExecStart=$(systemd_exec "$INSTALL_DIR/cf-vps-monitor-agent") --interval " "$UNIT_FILE" || exit 1
+        grep -Fq -- "ExecStart=$(systemd_wrapped_exec "$INSTALL_DIR/cf-vps-monitor-agent") --interval " "$UNIT_FILE" ||
+        grep -Fq -- "ExecStart=$(systemd_legacy_exec "$INSTALL_DIR/cf-vps-monitor-agent") --interval " "$UNIT_FILE" || exit 1
       ;;
     openrc)
       [ -f "$INIT_FILE" ] && [ ! -L "$INIT_FILE" ] && [ -f "$ENV_FILE" ] || exit 1
@@ -616,7 +649,7 @@ agent_stop_disk_collector() {
       return 0
     fi
     case "$SERVICE_MODE" in
-      systemd) run systemctl disable --now "$DISK_SERVICE_NAME" || return 1 ;;
+      systemd) systemd_disable_now "$DISK_SERVICE_NAME" || return 1 ;;
       openrc)
         run rc-service "$DISK_SERVICE_NAME" stop || return 1
         disk_default_services="$(run rc-update show default)" || return 1
@@ -696,6 +729,12 @@ agent_prepare_disk_collector() {
   fi
   case "$SERVICE_MODE" in
     systemd)
+      disk_type=exec
+      disk_word=systemd_word
+      if systemd_legacy; then
+        disk_type=simple
+        disk_word=systemd_legacy_word
+      fi
       write_file "$DISK_SERVICE_FILE" 644 "$(cat <<EOF
 # cf-vps-monitor-disk-usage:1
 # service: $SERVICE_NAME
@@ -704,10 +743,10 @@ agent_prepare_disk_collector() {
 Description=CF VPS Monitor Disk Usage
 
 [Service]
-Type=exec
+Type=$disk_type
 User=root
 Group=root
-ExecStart=$(systemd_exec "$INSTALL_DIR/cf-vps-monitor-agent") --disk-usage-collector $(systemd_word "$SERVICE_NAME") --mount-include $(systemd_word "$MOUNT_INCLUDE") --mount-exclude $(systemd_word "$MOUNT_EXCLUDE") --container-disk-total-bytes $CONTAINER_DISK_TOTAL_BYTES
+ExecStart=$(systemd_exec "$INSTALL_DIR/cf-vps-monitor-agent") --disk-usage-collector $($disk_word "$SERVICE_NAME") --mount-include $($disk_word "$MOUNT_INCLUDE") --mount-exclude $($disk_word "$MOUNT_EXCLUDE") --container-disk-total-bytes $CONTAINER_DISK_TOTAL_BYTES
 Restart=on-failure
 RestartSec=30
 Nice=19
@@ -772,7 +811,7 @@ agent_remove_owned_system() {
   agent_remove_disk_collector || return 1
   case "$SERVICE_MODE" in
     systemd)
-      run systemctl disable --now "$SERVICE_NAME" || return 1
+      systemd_disable_now "$SERVICE_NAME" || return 1
       run rm -f "$UNIT_FILE" "$ENV_FILE" || return 1
       run systemctl daemon-reload || return 1 ;;
     openrc)

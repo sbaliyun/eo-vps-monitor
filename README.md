@@ -104,6 +104,19 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 
 公开 CF Agent 的基本 HTTP 上报协议可兼容；**SSL 证书探测需要本版本 Agent**，其他来源的旧 Agent 可能没有该功能。安装后的可用性应以节点真实上报为准。
 
+#### 已安装的 Linux 节点原地升级
+
+默认目录 `/opt/cf-vps-monitor/<实例 ID>` 下运行中的 systemd 或 OpenRC 服务可使用 `/agent/upgrade-linux.sh`。脚本固定使用 [dev-faf1b4c 预发布版](https://github.com/sbaliyun/eo-vps-monitor/releases/tag/dev-faf1b4c) 的 Linux AMD64/ARM64 程序，下载地址和 SHA256 一起固定，不跟随 latest 或 AGENT_REPOSITORY。原配置、节点 Token、流量状态和服务定义均保留。先在一台机器上以 root 身份运行以下命令，将域名换成自己的面板域名。
+
+```sh
+curl -fLsS https://monitor.example.com/agent/upgrade-linux.sh -o upgrade-linux.sh &&
+  sh upgrade-linux.sh --check
+# 确认服务和架构后执行
+sh upgrade-linux.sh
+```
+
+多实例时，两条 sh 命令都在末尾指定实例 ID。预检只核对本机环境，不下载程序。可在脚本同目录放置对应的 Release 二进制文件离线更新。脚本先校验、备份再替换，重启原服务以及正在运行的磁盘采集服务，重启验证失败会尝试恢复旧程序。成功后到后台核对新心跳、客户端版本和「通用设置 → 节点策略」。若旧服务已加载失败需先恢复运行。更新后的安装器可为 CentOS 7 的 systemd 219 生成兼容的启动命令。
+
 ### 6. 告警的定时触发
 
 离线、到期、负载、网站检测等维护任务随 Agent 拉取策略和访客访问触发。没有任何请求时，边缘函数不会自行运行。

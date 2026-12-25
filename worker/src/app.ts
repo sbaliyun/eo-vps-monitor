@@ -14,6 +14,7 @@ import { createAppServices, type AppServices } from './platform/context';
 import { isEdgeOneKvAvailable } from './platform/kv';
 import unixInstaller from '../../agent/install.sh';
 import linuxInstaller from '../../agent/install-linux.sh';
+import linuxUpgrade from '../../agent/upgrade-linux.sh';
 import windowsInstaller from '../../agent/install-windows.ps1';
 import { readCore } from './store/core';
 import { maybeRunMaintenance } from './services/maintenance';
@@ -101,6 +102,11 @@ export function createApp(): Hono<HonoEnv> {
       } })
       : c.redirect(`${RAW_BASE}/${name}`, 302));
   }
+
+  // Release URL and digests are pinned together. Do not rewrite them for forks.
+  app.get('/agent/upgrade-linux.sh', () => new Response(linuxUpgrade, { headers: {
+    'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
+  } }));
 
   app.get('/ping', (c) => c.text('pong'));
 

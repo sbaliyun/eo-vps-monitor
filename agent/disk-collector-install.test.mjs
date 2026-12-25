@@ -91,6 +91,7 @@ ensure_agent_user() { :; }
 # Model privileged metadata only. Native tests below exercise the actual checks.
 id() { if [ "$1" = -u ]; then printf '%s\\n' ${options.nonroot ? '1000' : '0'}; else command id "$@"; fi; }
 stat() {
+  ${process.platform === 'darwin' ? 'if [ "$1" = -c ] && [ "$2" = %h ]; then command stat -f %l "$3"; return; fi' : ''}
   case "$*" in
     *'%u %a'*)
       case "$*" in *'/owned '\\''quoted'*) printf '%s\\n' '${options.unsafe ? '1000 775' : '0 755'}' ;; *) printf '%s\\n' '0 755' ;; esac ;;
@@ -433,6 +434,29 @@ for (const installer of ['install.sh', 'install-linux.sh']) {
     assert.equal(readFileSync(join(item.root, 'agent-env'), 'utf8'), `0\n${posix(item.cacheDir)}/usage.json\n`);
     assert.equal(readFileSync(join(item.root, 'collector-token'), 'utf8'), 'unset\n');
     assert.equal(readFileSync(join(item.root, 'collector-args'), 'utf8'), `--disk-usage-collector\n${service}\n--mount-include\n/\n--mount-exclude\n/data space\n--container-disk-total-bytes\n0\n`);
+  });
+}
+
+for (const installer of ['install.sh', 'install-linux.sh']) {
+  test(`${installer} systemd 219 collector keeps arguments literal and uses split stop/disable`, { skip: !shellAvailable }, t => {
+    const item = fixture(t, installer, 'systemd', {
+      before: `systemctl() { [ "$1" = --version ] && echo 'systemd 219'; }
+MOUNT_EXCLUDE='/data \${LITERAL}'`,
+      after: 'systemd_disable_now "$DISK_SERVICE_NAME"',
+    });
+    const result = item.run();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const helper = readFileSync(item.unit.replace(/\.service$/, '-disk-usage.service'), 'utf8');
+    assert.match(helper, /^Type=simple$/m);
+    assert.doesNotMatch(helper, /EnvironmentFile=/);
+    const line = helper.match(/^ExecStart=(.+)$/m)[1];
+    assert.ok(line.startsWith('/bin/sh '), line);
+    const [, ...args] = systemdWords(line).map(value => value.replaceAll('$$', () => '$'));
+    const child = spawnSync('sh', args, { encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, LITERAL: 'bad' } });
+    assert.equal(child.status, 0, child.stderr);
+    assert.match(readFileSync(join(item.root, 'collector-args'), 'utf8'), /^\/data \$\{LITERAL\}$/m);
+    const events = readFileSync(join(item.root, 'events'), 'utf8');
+    assert.ok(events.includes(`systemctl stop ${service}-disk-usage\nsystemctl disable ${service}-disk-usage\n`), events);
   });
 }
 

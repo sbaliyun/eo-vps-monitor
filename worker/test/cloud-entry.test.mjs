@@ -50,6 +50,20 @@ test('Git and standalone uploads both expose only Cloud routes, without embedded
   }
 });
 
+test('the Linux upgrade is served verbatim with its pinned release, without database reads', async t => {
+  const { calls } = mockProject(t);
+  const entry = await load('cloud-functions/agent/[[path]].js');
+  const response = await entry.onRequest({
+    request: new Request(base + '/agent/upgrade-linux.sh'),
+    env: { ...env, AGENT_REPOSITORY: 'example/custom' },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.match(response.headers.get('Content-Type'), /^text\/plain/);
+  assert.equal(await response.text(), readFileSync(new URL('../../agent/upgrade-linux.sh', import.meta.url), 'utf8'));
+  assert.equal(calls.length, 0);
+});
+
 test('the Cloud entry rejects missing credentials even when a KV binding exists', async t => {
   const { calls } = mockProject(t);
   const stale = { get: assert.fail, put: assert.fail, delete: assert.fail };

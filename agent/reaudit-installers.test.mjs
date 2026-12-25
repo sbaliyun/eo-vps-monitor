@@ -36,7 +36,7 @@ function posix(value) {
 
 const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`;
 
-function generatedServiceFixture(t, scriptName, mode, installDir) {
+function generatedServiceFixture(t, scriptName, mode, installDir, systemdVersion = 255) {
   const root = fixture(t);
   const source = readFileSync(join(repo, 'agent', scriptName), 'utf8').replaceAll('\r\n', '\n');
   const definitions = source.split(scriptName === 'install.sh'
@@ -76,6 +76,7 @@ crontab() {
   if [ "$1" = -l ]; then printf '15 * * * * unrelated-job # keep-me\\n'; else cp "$1" "$ROOT/generated.cron"; fi
 }
 launchctl() { :; }
+systemctl() { [ "$1" = --version ] && echo 'systemd ${systemdVersion}'; }
 agent_assert_instance 0
 ${generate}
 `;
@@ -143,6 +144,25 @@ function cronCommand(value) {
 }
 
 const specialInstallDir = '/srv/cf-agent/custom space & <tag> "double" \'single\' 中文 50% $CF_AGENT_LITERAL ${CF_AGENT_LITERAL} \\tail';
+
+test('systemd 219 starts the Agent by absolute path and keeps custom paths literal', async t => {
+  for (const script of ['install.sh', 'install-linux.sh']) {
+    await t.test(script, t => {
+      const plain = '/opt/cf-vps-monitor/fixture-123';
+      for (const dir of [plain, specialInstallDir]) {
+        const { root, result } = generatedServiceFixture(t, script, 'systemd', dir, 219);
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        const start = readFileSync(join(root, 'generated.service'), 'utf8').match(/^ExecStart=(.+)$/m)[1];
+        assert.ok(start.startsWith('/'), start);
+        const { args } = systemdExecution(start);
+        const binary = dir + '/cf-vps-monitor-agent';
+        const flags = ['--interval', '3', '--ping-interval', '120', '--traffic-reset-day', '1'];
+        assert.deepEqual(args, dir === plain ? [binary, ...flags]
+          : ['/bin/sh', '-c', 'exec "$0" "$@"', binary, ...flags]);
+      }
+    });
+  }
+});
 
 test('R-A06 systemd generated paths decode without splitting or expansion', async t => {
   for (const script of ['install.sh', 'install-linux.sh']) {
